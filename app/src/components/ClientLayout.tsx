@@ -6,6 +6,7 @@ import HamburgerMenu from "@/components/HamburgerMenu";
 import BackButton from "@/components/BackButton";
 import DesktopSidebar from "@/components/DesktopSidebar";
 import DesktopHeader from "@/components/DesktopHeader";
+import SimulationBadge from "@/components/SimulationBadge";
 
 export default function ClientLayout({ children }: { children: ReactNode }) {
   const pathname = usePathname();
@@ -25,6 +26,8 @@ export default function ClientLayout({ children }: { children: ReactNode }) {
         <BackButton />
         <HamburgerMenu />
       </div>
+
+      <SimulationBadge />
 
       {/* 본문: PC에서는 사이드바 폭(w-64)만큼 우측으로 이동 + 상단 헤더 */}
       <div className="lg:pl-64">

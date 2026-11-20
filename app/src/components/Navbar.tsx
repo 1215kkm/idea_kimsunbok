@@ -21,7 +21,11 @@ export default function Navbar() {
 
   return (
     <nav className="dark-navbar fixed bottom-0 left-0 right-0 z-50 border-t border-[#E8EAF0] bg-white/95 backdrop-blur-md lg:hidden">
-      <div className="mx-auto flex max-w-md items-center justify-around py-2">
+      {/* 폰: 「시뮬레이션 · 검증 전」 표시 — 위쪽에 두면 화면 제목을 가려서 메뉴 줄 안에 둔다 (PC 는 SimulationBadge) */}
+      <div className="pt-1 text-center text-[10px] font-bold leading-3" style={{ color: "var(--text-muted)" }}>
+        시뮬레이션 · 검증 전
+      </div>
+      <div className="mx-auto flex max-w-md items-center justify-around pb-2 pt-0.5">
         {links.map((l) => (
           <Link
             key={l.href}
