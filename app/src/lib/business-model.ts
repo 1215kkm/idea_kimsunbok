@@ -243,3 +243,12 @@ export function adCashBreakdown(points: number, mode: AdCashMode): { supply: num
 /** 돈이 나가는 계정 (임시 배정): 캐시백 = 데이터비용, 소개 감사 포인트 = 마케팅비용 */
 export const EXPENSE_ACCOUNTS = { data: "데이터비용", marketing: "마케팅비용" } as const;
 export type ExpenseAccount = keyof typeof EXPENSE_ACCOUNTS;
+
+/** 탈퇴한 뒤 다시 가입(결제)할 수 있을 때까지 기다리는 날 수 (4차 조정) */
+export const REJOIN_WAIT_DAYS = 90;
+export const rejoinAt = (leftAt: number): number => leftAt + REJOIN_WAIT_DAYS * 24 * 60 * 60 * 1000;
+
+/** 계약 업체 광고 (5차 조정): 업체가 금액을 정하되 최소 10만원. 광고비는 업체 적립금에서 뺀다. */
+export const AD_MIN_BUDGET = 100_000;
+/** 광고비 가운데 회원에게 가는 몫의 처음 값 (%). 처음에는 전액, 정식 오픈하면 80, 그 뒤 건마다 계약으로. */
+export const AD_DEFAULT_SHARE_PERCENT = 100;

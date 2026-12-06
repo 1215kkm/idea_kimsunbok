@@ -22,7 +22,6 @@ export default function AdminModelPage() {
   const [supplierEmail, setSupplierEmail] = useState("");
   const [supplierName, setSupplierName] = useState("");
   const [prices, setPrices] = useState<Record<string, string>>({});
-  const [offDate, setOffDate] = useState("");
   const [holdEmail, setHoldEmail] = useState("");
   const [holdReason, setHoldReason] = useState("");
 
@@ -61,7 +60,7 @@ export default function AdminModelPage() {
 
   return (
     <>
-      <PageHeader title="모델 운영" sub="영업비 · 추천 파트너 · 공급업체 · 공급가 · 재고 없음 차감" onRefresh={load} />
+      <PageHeader title="모델 운영" sub="영업비와 손익 · 상담 대기 · 추천 파트너 · 공급업체 · 공급가" onRefresh={load} />
 
       {error && (
         <div className="ad-callout error" role="alert" style={{ marginTop: 0, marginBottom: "var(--ad-sp-lg)" }}>
@@ -90,6 +89,7 @@ export default function AdminModelPage() {
               <div className="ad-kv"><span className="k">발행한 포인트 (100만 + 추가 20만)</span><span className="v ad-num">{fmt(s.pointsIssued)} P</span></div>
               <div className="ad-kv"><span className="k">영업비 ① 추가 20%</span><span className="v ad-num">{fmt(s.bonus)} P</span></div>
               <div className="ad-kv"><span className="k">영업비 ② 소개 감사 포인트 5% (초록불만)</span><span className="v ad-num">{fmt(s.referralFees)} P</span></div>
+              <div className="ad-kv"><span className="k">그중 계약 업체 광고비에서 준 금액 (회사 부담 아님)</span><span className="v ad-num">− {fmt(s.referralFeesFromAds)} P</span></div>
               <div className="ad-kv"><span className="k"><b>영업비 합계</b></span><span className="v ad-num"><b>{fmt(s.opex)} P</b></span></div>
               <div className="ad-kv"><span className="k">제공 완료 판매가 − 공급가 (판매 차액)</span><span className="v ad-num">{fmt(s.salesCompleted)} − {fmt(s.supplyCompleted)} = {fmt(s.margin)} P</span></div>
               <div className="ad-kv">
@@ -132,82 +132,6 @@ export default function AdminModelPage() {
           </div>
 
           <div className="ad-grid-2-1">
-            <div className="ad-card">
-              <div className="ad-card-head">
-                <div className="ad-tile"><AdminIcon name="settings" /></div>
-                <h2>재고 없음 차감</h2>
-              </div>
-              <p className="ad-muted" style={{ marginTop: 0 }}>
-                주문 뒤 업체가 재고가 없다고 하면 고객에게 상품값을 돌려줍니다. 켜 두면 주문 금액의 {STOCKOUT_COMP_PERCENT}%를 업체 적립금에서 빼서 고객에게 더 줍니다.
-              </p>
-              <div className="ad-toggle-grid">
-                <button type="button" aria-pressed={home.settings.stockoutPenaltyEnabled} className={`ad-toggle ${home.settings.stockoutPenaltyEnabled ? "on-success" : ""}`.trim()} disabled={!!busy}
-                  onClick={() => !home.settings.stockoutPenaltyEnabled && run("pen", "setSetting", { key: "stockoutPenaltyEnabled", value: true }, "재고 없음 차감을 켰습니다.")}>
-                  켜기{home.settings.stockoutPenaltyEnabled ? " (지금)" : ""}
-                </button>
-                <button type="button" aria-pressed={!home.settings.stockoutPenaltyEnabled} className={`ad-toggle ${!home.settings.stockoutPenaltyEnabled ? "on-warning" : ""}`.trim()} disabled={!!busy}
-                  onClick={() => home.settings.stockoutPenaltyEnabled && run("pen", "setSetting", { key: "stockoutPenaltyEnabled", value: false }, "재고 없음 차감을 껐습니다. 환급만 합니다.")}>
-                  끄기{!home.settings.stockoutPenaltyEnabled ? " (지금)" : ""}
-                </button>
-              </div>
-            </div>
-
-            <div className="ad-card">
-              <div className="ad-card-head">
-                <div className="ad-tile"><AdminIcon name="users" /></div>
-                <h2>파트너 추천 필수</h2>
-              </div>
-              <p className="ad-muted" style={{ marginTop: 0 }}>켜 두면 추천 코드를 넣은 회원만 120 장보기를 시작할 수 있습니다 (초기 기간).</p>
-              <div className="ad-toggle-grid">
-                <button type="button" aria-pressed={home.settings.requirePartnerReferral} className={`ad-toggle ${home.settings.requirePartnerReferral ? "on-success" : ""}`.trim()} disabled={!!busy}
-                  onClick={() => !home.settings.requirePartnerReferral && run("ref", "setSetting", { key: "requirePartnerReferral", value: true }, "추천 필수를 켰습니다.")}>
-                  켜기{home.settings.requirePartnerReferral ? " (지금)" : ""}
-                </button>
-                <button type="button" aria-pressed={!home.settings.requirePartnerReferral} className={`ad-toggle ${!home.settings.requirePartnerReferral ? "on-warning" : ""}`.trim()} disabled={!!busy}
-                  onClick={() => home.settings.requirePartnerReferral && run("ref", "setSetting", { key: "requirePartnerReferral", value: false }, "추천 필수를 껐습니다. 누구나 120 장보기를 시작할 수 있습니다.")}>
-                  끄기{!home.settings.requirePartnerReferral ? " (지금)" : ""}
-                </button>
-              </div>
-            </div>
-          </div>
-
-          <div className="ad-grid-2-1">
-            <div className="ad-card">
-              <div className="ad-card-head">
-                <div className="ad-tile"><AdminIcon name="settings" /></div>
-                <h2>소개 감사 포인트 돈으로 받기</h2>
-              </div>
-              <p className="ad-muted" style={{ marginTop: 0 }}>
-                꺼져 있으면 소개 감사 포인트는 상품 구매에만 씁니다. 켜면 회원이 낸 돈 안에서 소개 감사 포인트를 세금계산서(부가세 포함 금액 = 포인트) 또는 부가세·원천징수 3.3%를 뺀 금액으로 받을 수 있습니다.
-                끌 때는 날짜를 정하고, 그날까지 소개자 화면에 미리 안내가 뜹니다.
-              </p>
-              {(() => {
-                const st = home.settings;
-                const closing = st.adCashEnabled && st.adCashOffAt !== null && st.adCashOffAt > Date.now();
-                const open = st.adCashEnabled && (st.adCashOffAt === null || st.adCashOffAt > Date.now());
-                return (
-                  <>
-                    <div className="ad-toggle-grid">
-                      <button type="button" aria-pressed={open && !closing} className={`ad-toggle ${open && !closing ? "on-success" : ""}`.trim()} disabled={!!busy}
-                        onClick={() => (!open || closing) && run("adcash", "setAdCash", { on: true }, "소개 감사 포인트를 돈으로 받을 수 있게 켰습니다.")}>
-                        켜기{open && !closing ? " (지금)" : ""}
-                      </button>
-                      <button type="button" aria-pressed={!open || closing} className={`ad-toggle ${!open || closing ? "on-warning" : ""}`.trim()} disabled={!!busy || !open || closing || !offDate}
-                        onClick={() => run("adcash", "setAdCash", { on: false, offAt: new Date(`${offDate}T00:00:00`).getTime() }, `${offDate}부터 꺼집니다. 그날까지 소개자 화면에 안내가 뜹니다.`)}>
-                        {closing ? `${new Date(st.adCashOffAt as number).toLocaleDateString("ko-KR")}부터 꺼짐` : !open ? "꺼짐 (지금)" : "이 날짜부터 끄기"}
-                      </button>
-                    </div>
-                    {open && !closing && (
-                      <div className="ad-field" style={{ marginTop: 10 }}>
-                        <label htmlFor="adcash-off">끄는 날짜 (내일 이후)</label>
-                        <input id="adcash-off" type="date" className="ad-input" value={offDate} onChange={(e) => setOffDate(e.target.value)} />
-                      </div>
-                    )}
-                  </>
-                );
-              })()}
-            </div>
-
             <div className="ad-card" style={{ minWidth: 0 }}>
               <div className="ad-card-head">
                 <div className="ad-tile"><AdminIcon name="users" /></div>
@@ -247,42 +171,17 @@ export default function AdminModelPage() {
                 상담 대기 걸기
               </button>
             </div>
-          </div>
 
-          <div className="ad-grid-2-1">
-            <div className="ad-card" style={{ minWidth: 0 }}>
+            <div className="ad-card">
               <div className="ad-card-head">
-                <div className="ad-tile"><AdminIcon name="deposit" /></div>
-                <h2>돈을 보낼 신청 {home.refunds.filter((r) => r.status === "requested").length}건</h2>
+                <div className="ad-tile"><AdminIcon name="settings" /></div>
+                <h2>다른 메뉴로 옮긴 것</h2>
               </div>
-              <p className="ad-muted" style={{ marginTop: 0 }}>캐시백 · 안 쓴 금액 환불 · 소개 감사 포인트 현금 신청입니다. 카드 부분 취소나 계좌 송금을 한 뒤 「송금 완료」를 누릅니다. 앱이 돈을 보내지는 않습니다.</p>
-              <div className="ad-tbl-wrap">
-                <table className="ad-tbl">
-                  <thead><tr><th>회원</th><th>종류</th><th>보낼 돈</th><th>보내는 길</th><th>지급 계정</th><th>상태</th></tr></thead>
-                  <tbody>
-                    {home.refunds.length === 0 && <tr><td colSpan={6} className="ad-muted">신청이 없습니다.</td></tr>}
-                    {home.refunds.map((r) => (
-                      <tr key={r.id}>
-                        <td>{r.userName}<div className="ad-muted">{r.email}</div></td>
-                        <td>{r.kind === "unused" ? "안 쓴 금액 환불" : r.kind === "ad_cash" ? `소개 감사 포인트 ${fmt(r.amount)}P · ${r.mode === "invoice" ? "세금계산서" : "원천징수 뒤"}` : "캐시백"}</td>
-                        <td className="ad-num">{fmt(r.pay)} 원</td>
-                        <td>{r.payout === "card" ? "카드 부분 취소" : r.account}</td>
-                        <td>{r.expense ? EXPENSE_ACCOUNTS[r.expense] : "결제 취소"}</td>
-                        <td>
-                          {r.status === "paid" ? "송금 완료" : (
-                            <button type="button" className="ad-btn ad-btn-secondary ad-btn-sm" disabled={!!busy}
-                              onClick={() => run(`refund-${r.id}`, "markRefundPaid", { refundId: r.id }, `${r.userName}님 ${fmt(r.pay)}원을 송금 완료로 표시했습니다.`)}>
-                              송금 완료
-                            </button>
-                          )}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+              <div className="ad-kv"><span className="k">돈을 보낼 신청 {home.refunds.filter((r) => r.status === "requested").length}건</span><span className="v"><Link href="/admin/withdrawals" style={{ textDecoration: "underline" }}>지급 메뉴</Link></span></div>
+              <div className="ad-kv"><span className="k">재고 없음 차감 · 파트너 추천 필수 · 소개 감사 포인트 돈으로 받기</span><span className="v"><Link href="/admin/settings" style={{ textDecoration: "underline" }}>설정 메뉴</Link></span></div>
+              <div className="ad-kv"><span className="k">소개 한 건씩 (초록불 · 빨간불)</span><span className="v"><Link href="/admin/reward" style={{ textDecoration: "underline" }}>소개 감사 포인트 메뉴</Link></span></div>
+              <div className="ad-kv"><span className="k">나간 돈 장부</span><span className="v"><Link href="/admin/spend" style={{ textDecoration: "underline" }}>장부 메뉴</Link></span></div>
             </div>
-
           </div>
 
           <div className="ad-card">

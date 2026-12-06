@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { useAuth } from "@/contexts/AuthContext";
 import { market, marketErrorMessage, won } from "@/lib/market-client";
-import { ACCOUNT_UNIT } from "@/lib/business-model";
+import { ACCOUNT_UNIT, REJOIN_WAIT_DAYS } from "@/lib/business-model";
 import { Card, Help, Loading, Notice, PageShell, SectionTitle, btnLine, btnPrimary, inputCls, useMe } from "@/components/Ui";
 
 const REASONS = ["잘 쓰지 않아서", "다른 서비스를 써서", "개인정보가 걱정돼서", "서비스가 마음에 들지 않아서", "기타"];
@@ -38,6 +38,7 @@ export default function AccountLeavePage() {
           ) : (
             <Help>돌려받을 금액은 없습니다.</Help>
           )}
+          <Help className="mt-1">{REJOIN_WAIT_DAYS}일 동안은 다시 가입할 수 없습니다. 그 뒤에 다시 가입하려면 상담원 확인을 거칩니다.</Help>
           {done.forfeitedBonus + done.forfeitedPoints > 0 && (
             <Help className="mt-1">사라진 포인트: {won(done.forfeitedBonus + done.forfeitedPoints)}</Help>
           )}
@@ -99,6 +100,7 @@ export default function AccountLeavePage() {
             : "결제하고 안 쓴 금액이 없어서 돌려받는 돈은 없습니다."}
           {" "}소개 감사 포인트를 포함해 남은 포인트는 탈퇴하면 사라집니다. 먼저 상품을 사는 데 쓰실 수 있습니다.
         </Help>
+        <Notice tone="warn">탈퇴하면 포인트가 사라지고, {REJOIN_WAIT_DAYS}일 동안 다시 가입할 수 없습니다. {REJOIN_WAIT_DAYS}일 뒤에 다시 가입하려면 상담원 확인을 거칩니다.</Notice>
         <Help className="mt-1">이미 주문한 상품과 이미 신청한 지급은 그대로 진행합니다. 거래 기록은 법이 정한 기간 동안 보관합니다.</Help>
       </Card>
 
@@ -117,7 +119,7 @@ export default function AccountLeavePage() {
         {ask ? (
           <div className="rounded-xl border p-3" style={{ borderColor: "var(--danger)" }}>
             <div className="text-sm font-bold">
-              탈퇴하면 포인트 {won(goneBonus + gonePoints)}가 사라지고 되돌릴 수 없습니다. 그래도 탈퇴하시겠습니까?
+              탈퇴하면 포인트 {won(goneBonus + gonePoints)}가 사라지고 {REJOIN_WAIT_DAYS}일 동안 다시 가입할 수 없습니다. 되돌릴 수 없습니다. 그래도 탈퇴하시겠습니까?
             </div>
             {refund > 0 && paidByCard && (
               <div className="mt-3 grid grid-cols-2 gap-2">

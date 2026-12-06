@@ -1,153 +1,71 @@
 "use client";
 
-import { Suspense, useCallback, useEffect, useMemo, useState } from "react";
-import { useRouter, useSearchParams } from "next/navigation";
-import { errorMessage, listUsers } from "@/lib/admin-data";
-import type { AdminUser } from "@/lib/admin-types";
-import { fmt, fmtDate, fmtP } from "@/lib/admin-format";
-import { ADVERTISER_MIN_DEPOSIT } from "@/lib/reward-ledger";
+import { useState } from "react";
 import PageHeader from "@/components/admin/PageHeader";
 import KpiCard from "@/components/admin/KpiCard";
-import DataTable, { type Column } from "@/components/admin/DataTable";
-import FilterChips from "@/components/admin/FilterChips";
-import AdminIcon from "@/components/admin/AdminIcon";
-import { useToast } from "@/components/admin/Toast";
+import { AdminTabs, LoadingCard, day, fmt, useAdminHome } from "@/components/admin/useAdminHome";
+import Legacy from "./Legacy";
 
-type Filter = "all" | "advertiser" | "business" | "admin";
-const FILTERS: Filter[] = ["all", "advertiser", "business", "admin"];
-const LABEL: Record<Filter, string> = { all: "전체", advertiser: "광고주 (입금 ≥ 10만)", business: "기업", admin: "관리자" };
-
-function matches(u: AdminUser, f: Filter): boolean {
-  if (f === "all") return true;
-  if (f === "advertiser") return u.isAdvertiser;
-  if (f === "business") return u.memberType === "business";
-  return u.role === "admin";
-}
-
-/** 회원 (P0-6 이관): 잔액·잠김·구분 컬럼 + 광고주 필터. 기능 변화 없음 (검색 · 목록). */
+/** 회원 — 지금 규칙의 칸: 낸 돈 · 돈으로 받은 금액 · 남은 한도 · 받은 소개 감사 포인트 · 상담 대기 · 탈퇴 */
 export default function AdminMembersPage() {
-  return (
-    <Suspense fallback={<div className="ad-muted">불러오는 중...</div>}>
-      <MembersScreen />
-    </Suspense>
-  );
-}
-
-function MembersScreen() {
-  const toast = useToast();
-  const router = useRouter();
-  const params = useSearchParams();
-  const initial = params.get("filter");
-  const [filter, setFilter] = useState<Filter>(FILTERS.includes(initial as Filter) ? (initial as Filter) : "all");
+  const { home, load, run, busy, messages } = useAdminHome();
+  const [tab, setTab] = useState<"now" | "old">("now");
   const [search, setSearch] = useState("");
-  const [users, setUsers] = useState<AdminUser[] | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [refreshing, setRefreshing] = useState(false);
-
-  const load = useCallback(
-    async (silent = false) => {
-      setRefreshing(true);
-      setError(null);
-      try {
-        setUsers(await listUsers());
-        if (!silent) toast("최신 데이터로 갱신했습니다");
-      } catch (err) {
-        setError(errorMessage(err, "회원 조회 실패"));
-        console.error("[admin/members]", err);
-      } finally {
-        setRefreshing(false);
-      }
-    },
-    [toast],
-  );
-
-  useEffect(() => {
-    load(true);
-  }, [load]);
-
-  const counts = useMemo(() => {
-    const c: Record<Filter, number> = { all: 0, advertiser: 0, business: 0, admin: 0 };
-    for (const u of users || []) for (const f of FILTERS) if (matches(u, f)) c[f] += 1;
-    return c;
-  }, [users]);
-
-  const weekStart = Date.now() - 7 * 86_400_000;
-  const weekSignups = (users || []).filter((u) => u.createdAt && u.createdAt >= weekStart).length;
-
-  const rows = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    return (users || []).filter(
-      (u) => matches(u, filter) && (!q || u.name.toLowerCase().includes(q) || u.email.toLowerCase().includes(q) || u.role.toLowerCase().includes(q)),
-    );
-  }, [users, filter, search]);
-
-  const applyFilter = (f: Filter) => {
-    setFilter(f);
-    router.replace(f === "all" ? "/admin/members" : `/admin/members?filter=${f}`);
-  };
-
-  const columns: Column<AdminUser>[] = [
-    {
-      key: "who",
-      header: "회원",
-      render: (u) => (
-        <>
-          <strong>{u.name || "(이름 없음)"}</strong>
-          <span className="ad-sub">{u.email || u.id}</span>
-        </>
-      ),
-    },
-    {
-      key: "type",
-      header: "구분",
-      render: (u) => (
-        <span style={{ display: "inline-flex", gap: 4, flexWrap: "wrap" }}>
-          {u.role === "admin" && <span className="ad-chip red">관리자</span>}
-          {u.memberType === "business" ? <span className="ad-chip blue">기업</span> : <span className="ad-chip gray">일반</span>}
-          {u.isAdvertiser && <span className="ad-chip purple">광고주</span>}
-        </span>
-      ),
-    },
-    { key: "balance", header: "잔액", align: "right", render: (u) => <span className="ad-num" style={{ fontWeight: 700, color: "var(--primary)" }}>{fmtP(u.totalPoints)}</span> },
-    { key: "locked", header: "잠김 (에스크로)", align: "right", render: (u) => <span className="ad-num" style={{ color: u.lockedPoints > 0 ? "var(--foreground)" : "var(--text-muted)" }}>{fmtP(u.lockedPoints)}</span> },
-    { key: "deposit", header: "입금 누적", align: "right", render: (u) => <span className="ad-num">{fmtP(u.depositTotal)}</span> },
-    { key: "level", header: "등급", render: (u) => <span className="ad-num">Lv.{u.membershipLevel}</span> },
-    { key: "created", header: "가입일", render: (u) => <span className="ad-num">{fmtDate(u.createdAt)}</span> },
-  ];
+  const all = home?.members ?? [];
+  const q = search.trim().toLowerCase();
+  const rows = q ? all.filter((m) => `${m.name} ${m.email}`.toLowerCase().includes(q)) : all;
 
   return (
     <>
-      <PageHeader
-        title="회원"
-        sub={`일반 · 기업 · 광고주 — 광고주 자격은 확인된 입금 누적 ${fmt(ADVERTISER_MIN_DEPOSIT)}P 이상`}
-        search={{ value: search, onChange: setSearch, placeholder: "이름 · 이메일 · 역할 검색" }}
-        onRefresh={() => load()}
-        refreshing={refreshing}
-      />
-
-      {error && (
-        <div className="ad-callout error" style={{ marginTop: 0, marginBottom: "var(--ad-sp-lg)" }}>
-          <AdminIcon name="alert" />
-          <div>{error}</div>
-        </div>
+      <PageHeader title="회원" sub="낸 돈 · 돈으로 받은 금액 · 남은 한도 · 소개 감사 포인트 · 상담 대기 · 탈퇴" onRefresh={load}
+        search={tab === "now" ? { value: search, onChange: setSearch, placeholder: "이름 · 이메일 검색" } : undefined} />
+      {messages}
+      <AdminTabs tabs={[{ key: "now", label: "지금 규칙", count: all.length }, { key: "old", label: "옛 기록" }]} active={tab} onChange={setTab} />
+      {tab === "old" ? <Legacy /> : (
+        <>
+          <div className="ad-kpis">
+            <KpiCard icon="users" tone="primary" label="회원" value={home ? all.length : null} unit="명" delta={home ? `결제한 회원 ${all.filter((m) => m.paid > 0).length}명` : undefined} />
+            <KpiCard icon="wallet" tone="info" label="남은 한도 합계" value={home ? all.reduce((a, m) => a + m.cashLimit, 0) : null} unit="원" delta="낸 돈 − 이미 돈으로 받은 금액" />
+            <KpiCard icon="clock" tone={all.some((m) => m.hold) ? "warning" : "success"} label="상담 대기" value={home ? all.filter((m) => m.hold).length : null} unit="명" />
+            <KpiCard icon="x" tone="info" label="탈퇴" value={home ? all.filter((m) => m.left).length : null} unit="명" delta="90일 뒤 상담을 거쳐 다시 가입" />
+          </div>
+          {!home ? <LoadingCard /> : (
+            <div className="ad-card" style={{ minWidth: 0 }}>
+              <div className="ad-tbl-wrap">
+                <table className="ad-tbl">
+                  <thead>
+                    <tr><th>회원</th><th>낸 돈</th><th>돈으로 받은 금액</th><th>남은 한도</th><th>포인트</th><th>받은 소개 감사 포인트</th><th>상태</th></tr>
+                  </thead>
+                  <tbody>
+                    {rows.length === 0 && <tr><td colSpan={7} className="ad-muted">{q ? "검색 결과가 없습니다." : "회원이 없습니다."}</td></tr>}
+                    {rows.map((m) => (
+                      <tr key={m.uid}>
+                        <td>{m.name || "(이름 없음)"}<div className="ad-muted">{m.email}</div><div className="ad-muted">가입 {day(m.createdAt)}</div></td>
+                        <td className="ad-num">{fmt(m.paid)} 원</td>
+                        <td className="ad-num">{fmt(m.cashedOut)} 원</td>
+                        <td className="ad-num">{fmt(m.cashLimit)} 원</td>
+                        <td className="ad-num">{fmt(m.balance)} P{m.locked > 0 && <div className="ad-muted">잠긴 추가 {fmt(m.locked)} P</div>}</td>
+                        <td className="ad-num">{fmt(m.adPoints)} P<div className="ad-muted">소개 {m.referred}명{m.adPending > 0 ? ` · 대기 ${fmt(m.adPending)} P` : ""}</div></td>
+                        <td>
+                          {m.left ? <>탈퇴<div className="ad-muted">{day(m.rejoinAt)}부터 다시 가입</div></> : m.hold ? "상담 대기" : "이용 중"}
+                          {m.hold && (
+                            <div>
+                              <button type="button" className="ad-btn ad-btn-secondary ad-btn-sm" style={{ marginTop: 4 }} disabled={!!busy || !m.email}
+                                onClick={() => run(`hold-${m.uid}`, "setHold", { email: m.email, on: false }, `${m.name}님의 상담 대기를 풀었습니다.`)}>
+                                상담 끝 · 풀기
+                              </button>
+                            </div>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+        </>
       )}
-
-      <div className="ad-kpis">
-        <KpiCard icon="users" tone="primary" label="총회원" value={users ? users.length : null} unit="명" delta="최근 가입순 200명까지" onClick={() => applyFilter("all")} />
-        <KpiCard icon="receipt" tone="info" label="기업회원" value={users ? counts.business : null} unit="명" delta="기업 가입 폼은 P1-1" onClick={() => applyFilter("business")} />
-        <KpiCard icon="megaphone" tone="success" label="광고주 (입금 ≥ 10만)" value={users ? counts.advertiser : null} unit="명" delta="캠페인 제출 가능" onClick={() => applyFilter("advertiser")} />
-        <KpiCard icon="user-plus" tone="warning" label="이번 주 가입" value={users ? weekSignups : null} unit="명" delta="최근 7일" />
-      </div>
-
-      <div className="ad-card">
-        <div className="ad-card-head">
-          <div className="ad-tile"><AdminIcon name="users" /></div>
-          <h2>회원 목록</h2>
-        </div>
-        <FilterChips chips={FILTERS.map((f) => ({ key: f, label: LABEL[f], count: users ? counts[f] : undefined }))} active={filter} onChange={applyFilter} />
-        <DataTable columns={columns} rows={rows} rowKey={(u) => u.id} loading={!users} emptyText={users && users.length === 0 ? "회원 데이터가 없습니다." : "검색 결과가 없습니다."} minWidth={900} />
-        <div className="ad-card-foot">잠김 = 캠페인 제출 시 에스크로로 옮겨진 예산. 출금 가능 잔액에서 제외됩니다. 구분 변경 · 광고주 자격 강제 부여 · 상세(거래·캠페인 이력)는 P1.</div>
-      </div>
     </>
   );
 }

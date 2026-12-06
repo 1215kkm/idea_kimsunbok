@@ -129,6 +129,23 @@ export default function SupplierPage() {
             </Help>
           </Card>
 
+          {home.ads.length > 0 && (
+            <Card>
+              <SectionTitle>건 광고 {home.ads.length}건</SectionTitle>
+              <ul className="space-y-2 text-sm">
+                {home.ads.map((a) => (
+                  <li key={a.id} className="rounded-xl border p-3" style={{ borderColor: "var(--card-border)" }}>
+                    <b>{a.title}</b> · 광고 코드 <b>{a.code}</b> · {a.status === "ended" ? "끝남" : a.activated ? "목표 달성" : "진행 중"}
+                    <div>광고비 {a.budget.toLocaleString()}원 (적립금에서 뺌) · 회원 몫 {a.sharePercent}% = {won(a.pool)} · 남은 한도 {won(a.remaining)}</div>
+                    <div>노출 {a.exposures.toLocaleString()} / {a.exposureTarget.toLocaleString()}회 · 판매 {a.sales.toLocaleString()} / {a.salesTarget.toLocaleString()}원</div>
+                    {a.status === "ended" && <div>돌려받은 광고비 {won(a.refunded)}</div>}
+                  </li>
+                ))}
+              </ul>
+              <Help className="mt-2">광고를 걸거나 끝내려면 담당자에게 말씀해 주세요. 끝내면 남은 광고비가 적립금으로 돌아옵니다.</Help>
+            </Card>
+          )}
+
           <Card>
             <SectionTitle>{form.id ? "상품 고치기" : "상품 올리기"}</SectionTitle>
             <div className="grid gap-2">

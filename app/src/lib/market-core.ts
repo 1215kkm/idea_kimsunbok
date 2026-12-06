@@ -12,7 +12,7 @@ import {
   ACCOUNT_UNIT,
   ACHIEVEMENT_TARGET,
   CASHBACK_STREAK_HOLD,
-  CASHBACK_WAIT_BUSINESS_DAYS,
+  AD_MIN_BUDGET, AD_DEFAULT_SHARE_PERCENT, REJOIN_WAIT_DAYS, rejoinAt, CASHBACK_WAIT_BUSINESS_DAYS,
   addBusinessDays,
   adCashBreakdown,
   CATEGORIES,
@@ -84,9 +84,28 @@ export interface Settings {
   adCashEnabled: boolean;
   /** 끄기로 예고한 날 (이 시각부터 돈으로 받을 수 없다). 예고가 없으면 null */
   adCashOffAt: number | null;
+  /** 결제 문의 방식: form = 문의 칸(관리자에게 쌓이고 알림을 보냄), direct = 전화번호 · 카카오톡 채널을 보여 줌 */
+  contactMode: "form" | "direct";
+  contactPhone: string;
+  contactKakao: string;
+  /** 문의 알림을 받을 곳 (관리자만 본다) */
+  notifyEmail: string;
+  notifyTelegram: string;
+  /** 계좌 입금 안내: ask = 문의하면 안내, show = 결제창에 계좌를 보여 줌 */
+  bankMode: "ask" | "show";
+  bankAccount: string;
+  /** 계약 업체 광고 두 길: 광고 코드로 가입한 회원에게 주기 / 소개해서 구매가 일어나게 한 회원에게 주기 */
+  adSignupTrack: boolean;
+  adBuyTrack: boolean;
+  /** 새 광고의 회원 몫 처음 값 (%) */
+  adDefaultShare: number;
 }
 
-export const DEFAULT_SETTINGS: Settings = { requirePartnerReferral: true, stockoutPenaltyEnabled: true, adCashEnabled: false, adCashOffAt: null };
+export const DEFAULT_SETTINGS: Settings = {
+  requirePartnerReferral: true, stockoutPenaltyEnabled: true, adCashEnabled: false, adCashOffAt: null,
+  contactMode: "form", contactPhone: "", contactKakao: "", notifyEmail: "", notifyTelegram: "",
+  bankMode: "ask", bankAccount: "", adSignupTrack: true, adBuyTrack: true, adDefaultShare: AD_DEFAULT_SHARE_PERCENT,
+};
 
 /** 지금 소개 감사 포인트를 돈으로 받을 수 있는가 */
 export function adCashOpen(s: Settings, now = nowMs()): boolean {
@@ -99,8 +118,21 @@ function readSettings(d: Doc | null): Settings {
     stockoutPenaltyEnabled: d?.stockoutPenaltyEnabled === undefined ? DEFAULT_SETTINGS.stockoutPenaltyEnabled : d.stockoutPenaltyEnabled === true,
     adCashEnabled: d?.adCashEnabled === true,
     adCashOffAt: typeof d?.adCashOffAt === "number" ? d.adCashOffAt : null,
+    contactMode: d?.contactMode === "direct" ? "direct" : "form",
+    contactPhone: str(d?.contactPhone),
+    contactKakao: str(d?.contactKakao),
+    notifyEmail: str(d?.notifyEmail),
+    notifyTelegram: str(d?.notifyTelegram),
+    bankMode: d?.bankMode === "show" ? "show" : "ask",
+    bankAccount: str(d?.bankAccount),
+    adSignupTrack: d?.adSignupTrack !== false,
+    adBuyTrack: d?.adBuyTrack !== false,
+    adDefaultShare: typeof d?.adDefaultShare === "number" ? d.adDefaultShare : AD_DEFAULT_SHARE_PERCENT,
   };
 }
+
+/** 회원에게 내보내는 설정 — 알림 받을 곳은 뺀다 */
+const publicSettings = (s: Settings): Settings => ({ ...s, notifyEmail: "", notifyTelegram: "" });
 
 function spentMap(u: Doc | null): Record<string, number> {
   const m = (u?.categorySpent || {}) as Record<string, unknown>;
@@ -199,6 +231,14 @@ export interface MeView {
   cashLimit: number;
   /** 지금 돈으로 받기가 열려 있는가 */
   adCashOpen: boolean;
+  /** 탈퇴한 계정인가, 그렇다면 다시 가입할 수 있게 되는 시각 (탈퇴한 날 + 90일). 아니면 0 */
+  left: boolean;
+  rejoinAt: number;
+  /** 입금 확인을 기다리는 결제 신청 (없으면 null) */
+  payRequest: { id: string; method: "card" | "transfer"; createdAt: number } | null;
+  /** 광고 코드로 가입해 받은 포인트 가운데 아직 못 쓰는 금액 (광고가 노출 · 판매 목표를 채우면 풀린다) */
+  adPending: number;
+  adName: string;
 }
 
 /** 캐시백을 신청할 수 있게 되는 시각 */
@@ -218,7 +258,7 @@ function toMe(actor: Actor, u: Doc | null, settings: Settings): MeView {
   const spent = spentMap(u);
   const lv = levelFor(depositTotal);
   const nextLevel = LEVELS.find((l) => l.level === lv.level + 1);
-  const hasReferral = !!str(u?.referredBy);
+  const hasReferral = !!str(u?.referredBy) || !!str(u?.adId);
   const isPartner = u?.isPartner === true;
   const activations = num(u?.activations);
   const depositPoints = num(u?.depositPoints);
@@ -246,6 +286,11 @@ function toMe(actor: Actor, u: Doc | null, settings: Settings): MeView {
     adCashable: adCashableOf(u),
     cashLimit: Math.max(0, depositTotal - num(u?.cashedOut)),
     adCashOpen: adCashOpen(settings),
+    left: u?.left === true,
+    rejoinAt: u?.left === true && u?.rejoinCleared !== true ? rejoinAt(num(u?.leftAt)) : 0,
+    payRequest: null,
+    adPending: num(u?.adPending),
+    adName: str(u?.adName),
     uid: actor.uid,
     name: str(u?.name) || actor.name,
     balance: num(u?.totalPoints),
@@ -270,24 +315,48 @@ function toMe(actor: Actor, u: Doc | null, settings: Settings): MeView {
       spent: spent[c.id],
       remaining: categoryRemaining({ depositTotal, isFounding, categorySpent: spent, adPoints: achievementPoints }, c.id),
     })),
-    settings,
+    settings: publicSettings(settings),
   };
 }
 
 export async function me(store: Store, actor: Actor): Promise<MeView> {
-  const referred = await store.list("users", [["referredBy", actor.uid]]);
+  const [referred, waiting] = await Promise.all([
+    store.list("users", [["referredBy", actor.uid]]),
+    store.list("payRequests", [["userId", actor.uid], ["status", "waiting"]]),
+  ]);
   const newCode = makeCode(store.newId());
+  const claimTxId = store.newId();
+  const req = waiting[0];
   return store.run(async (tx) => {
     const u = await tx.get("users", actor.uid);
     const s = readSettings(await tx.get("settings", "system"));
+    // 광고 가입 포인트: 광고가 목표를 채웠으면 여기서 풀고, 목표를 못 채우고 끝났으면 지운다
+    const adPending = num(u?.adPending);
+    const ad = adPending > 0 && str(u?.adId) ? await tx.get("ads", str(u?.adId)) : null;
     // 사용자 = 소개자: 가입하면 누구나 내 추천 코드를 가진다 (광고포인트를 쌓으려면 코드가 있어야 한다)
     const code = str(u?.partnerCode) || newCode;
+    let cur: Doc = u ? { ...u, partnerCode: code } : { id: actor.uid, partnerCode: code };
     if (!u) {
       tx.set("users", actor.uid, { name: actor.name, email: actor.email, role: "consumer", totalPoints: 0, depositTotal: 0, partnerCode: code, createdAt: nowMs() });
+    } else if (ad && ad.activated === true) {
+      const gain = adGain(u, adPending);
+      tx.set("users", actor.uid, { ...gain, adPending: 0, partnerCode: code });
+      tx.set("ads", ad.id, { pending: Math.max(0, num(ad.pending) - adPending), paid: num(ad.paid) + adPending });
+      tx.set("transactions", claimTxId, {
+        consumerId: actor.uid, type: "ad_reward", amount: adPending, totalAccumulation: adPending, totalDelta: adPending,
+        storeName: `${str(ad.title)} 광고 가입 포인트`, adId: ad.id, createdAt: nowMs(),
+      });
+      cur = { ...cur, ...gain, adPending: 0 };
+    } else if (ad && ad.status === "ended") {
+      tx.set("users", actor.uid, { adPending: 0, partnerCode: code });
+      cur = { ...cur, adPending: 0 };
     } else if (!str(u.partnerCode)) {
       tx.set("users", actor.uid, { partnerCode: code });
     }
-    return { ...toMe(actor, u ? { ...u, partnerCode: code } : { id: actor.uid, partnerCode: code }, s), referredCount: referred.length };
+    return {
+      ...toMe(actor, cur, s), referredCount: referred.length,
+      payRequest: req ? { id: req.id, method: (req.method === "transfer" ? "transfer" : "card") as "card" | "transfer", createdAt: num(req.createdAt) } : null,
+    };
   });
 }
 
@@ -298,12 +367,16 @@ export async function registerReferral(store: Store, actor: Actor, codeInput: un
   const partners = await store.list("users", [["partnerCode", code]]);
   // 소개자가 될 수 있는 사람: 추천 코드를 가진 회원 누구나 (사용자 = 소개자)
   const partner = partners[0];
-  if (!partner) return fail("NOT_FOUND", "이 추천 코드를 가진 소개자가 없습니다.");
+  if (!partner) {
+    const ads = await store.list("ads", [["code", code]]);
+    if (ads[0]) return registerAdCode(store, actor, ads[0].id);
+    return fail("NOT_FOUND", "이 추천 코드를 가진 소개자가 없습니다.");
+  }
   if (partner.id === actor.uid) fail("INVALID_INPUT", "본인 코드는 등록할 수 없습니다.");
   if (str(partner.referredBy) === actor.uid) fail("INVALID_INPUT", "내가 소개한 회원의 코드는 등록할 수 없습니다.");
   return store.run(async (tx) => {
     const u = await tx.get("users", actor.uid);
-    if (str(u?.referredBy)) fail("CONFLICT", "이미 추천 코드를 등록했습니다.");
+    if (str(u?.referredBy) || str(u?.adId)) fail("CONFLICT", "이미 추천 코드를 등록했습니다.");
     tx.set("users", actor.uid, {
       ...(u ? {} : { name: actor.name, email: actor.email, role: "consumer", totalPoints: 0, depositTotal: 0, createdAt: nowMs() }),
       referredBy: partner.id,
@@ -312,6 +385,30 @@ export async function registerReferral(store: Store, actor: Actor, codeInput: un
     });
     return { partnerName: str(partner.name) };
   });
+}
+
+/** 광고 코드 등록 — 계약 업체 광고의 코드로 가입. 가입 포인트는 광고비 한도 안에서 주고, 광고가 목표를 채울 때까지 잠긴다. */
+async function registerAdCode(store: Store, actor: Actor, adId: string): Promise<{ partnerName: string }> {
+  return store.run(async (tx) => {
+    const u = await tx.get("users", actor.uid);
+    const s = readSettings(await tx.get("settings", "system"));
+    const ad = await tx.get("ads", adId);
+    if (!ad || ad.status !== "active") fail("NOT_FOUND", "끝난 광고의 코드입니다.");
+    if (str(u?.referredBy) || str(u?.adId)) fail("CONFLICT", "이미 추천 코드를 등록했습니다.");
+    if (str(ad?.supplierUid) === actor.uid) fail("INVALID_INPUT", "내 업체의 광고 코드는 등록할 수 없습니다.");
+    const grant = s.adSignupTrack ? Math.max(0, Math.min(num(ad?.signupAmount), adRemaining(ad))) : 0;
+    tx.set("users", actor.uid, {
+      ...(u ? {} : { name: actor.name, email: actor.email, role: "consumer", totalPoints: 0, depositTotal: 0, createdAt: nowMs() }),
+      adId, adName: str(ad?.title), adPending: grant, isFounding: true,
+    });
+    if (grant > 0) tx.set("ads", adId, { pending: num(ad?.pending) + grant, signups: num(ad?.signups) + 1 });
+    return { partnerName: `${str(ad?.supplierName)} 광고` };
+  });
+}
+
+/** 광고비 가운데 아직 아무에게도 약속하지 않은 회원 몫 */
+function adRemaining(ad: Doc | null): number {
+  return Math.max(0, num(ad?.pool) - num(ad?.paid) - num(ad?.pending));
 }
 
 export interface ActivateResult {
@@ -334,6 +431,8 @@ export interface ActivateResult {
  */
 export async function activate(store: Store, actor: Actor, methodInput: unknown, payInput?: unknown): Promise<ActivateResult> {
   const payMethod = payInput === "transfer" ? "transfer" : "card";
+  // 광고비가 있는 동안에는 소개 감사 포인트를 광고비에서 준다: 가장 먼저 시작한 광고부터 (5차 조정)
+  const fundAd = (await store.list("ads", [["status", "active"]])).sort((a, b) => num(a.createdAt) - num(b.createdAt)).find((a) => adRemaining(a) > 0);
   if (methodInput !== "payment" && methodInput !== undefined) return fail("INVALID_INPUT", "활성화는 100만원 결제로만 할 수 있습니다.");
   const method = "payment" as const;
   const depositTxId = store.newId();
@@ -344,8 +443,12 @@ export async function activate(store: Store, actor: Actor, methodInput: unknown,
     const s = readSettings(await tx.get("settings", "system"));
     const referredBy = str(u?.referredBy);
     const partner = referredBy ? await tx.get("users", referredBy) : null;
-    if (s.requirePartnerReferral && !referredBy && u?.isPartner !== true && !actor.isAdmin) {
+    const adDoc = fundAd ? await tx.get("ads", fundAd.id) : null;
+    if (s.requirePartnerReferral && !referredBy && !str(u?.adId) && u?.isPartner !== true && !actor.isAdmin) {
       fail("REFERRAL_REQUIRED", "지금은 비즈니스 파트너의 추천 코드를 등록한 회원만 활성화할 수 있습니다.");
+    }
+    if (u?.left === true && u?.rejoinCleared !== true && nowMs() < rejoinAt(num(u?.leftAt))) {
+      fail("REJOIN_WAIT", `탈퇴한 뒤 ${REJOIN_WAIT_DAYS}일 동안은 다시 가입할 수 없습니다. ${ymd(rejoinAt(num(u?.leftAt)))}부터 상담 뒤에 진행할 수 있습니다.`);
     }
     if (u?.hold === true) fail("HOLD", HOLD_MESSAGE);
     if (num(u?.depositPoints) > 0) {
@@ -361,7 +464,7 @@ export async function activate(store: Store, actor: Actor, methodInput: unknown,
       payMethod,
       cycleStartedAt: now,
       cycleSpent: 0,
-      activations: num(u?.activations) + 1, left: false,
+      activations: num(u?.activations) + 1, left: false, rejoinCleared: false,
       ...(str(u?.partnerCode) ? {} : { partnerCode: newCode }),
       // 레벨·종목 한도 기준이 되는 누적 활성화 금액
       depositTotal: num(u?.depositTotal) + ACCOUNT_UNIT,
@@ -401,7 +504,11 @@ export async function activate(store: Store, actor: Actor, methodInput: unknown,
           ? adGain(partner, fee)
           : { pendingFeePoints: num(partner.pendingFeePoints) + fee }),
       });
+      // 광고비에 남은 회원 몫이 이 포인트보다 크면 광고비에서 준다 (빨간불이어도 그만큼을 미리 잡아 둔다)
+      const fromAd = adDoc && adDoc.status === "active" && adRemaining(adDoc) >= fee ? adDoc : null;
+      if (fromAd) tx.set("ads", fromAd.id, { paid: num(fromAd.paid) + fee, feePaid: num(fromAd.feePaid) + fee });
       tx.set("fees", feeTxId, {
+        ...(fromAd ? { adId: fromAd.id } : {}),
         partnerUid: partner.id,
         fromUid: actor.uid,
         fromName: str(u?.name) || actor.name,
@@ -435,6 +542,7 @@ function readPayout(payoutInput: unknown, accountInput: unknown, paidBy: string)
   return { payout, account: payout === "card" ? "" : account };
 }
 
+const CTRL = new RegExp("[" + String.fromCharCode(0) + "-" + String.fromCharCode(31) + String.fromCharCode(127) + "]", "g");
 const ymd = (t: number) => new Date(t).toLocaleDateString("ko-KR", { year: "numeric", month: "long", day: "numeric" });
 
 /**
@@ -574,13 +682,43 @@ export async function leave(
     }
     tx.set("users", actor.uid, {
       totalPoints: 0, depositPoints: 0, depositTotal: Math.max(0, num(u?.depositTotal) - refund),
-      left: true, leftAt: now, leaveReason: reason,
+      left: true, leftAt: now, leaveReason: reason, rejoinCleared: false,
+      // 다시 결제하려 하면 상담 뒤에 진행한다 (4차 조정)
+      hold: true, holdReason: "탈퇴한 회원 — 다시 가입하려면 상담", holdAt: now,
     });
     tx.set("transactions", leaveTxId, {
       consumerId: actor.uid, type: "leave", amount: forfeitedPoints, bonus: refund > 0 ? 0 : forfeitedBonus, totalAccumulation: -forfeitedPoints,
       totalDelta: -forfeitedPoints, depositDelta: refund > 0 ? 0 : -forfeitedBonus, createdAt: now + 1,
     });
     return { refund, forfeitedBonus, forfeitedPoints };
+  });
+}
+
+/** 결제 문의 — 결제 모듈을 붙이기 전까지 결제창에서 남기는 문의. 관리자 「결제」 메뉴에 쌓인다. */
+export async function askPayment(store: Store, actor: Actor, methodInput: unknown, contactInput: unknown, messageInput: unknown): Promise<{ id: string }> {
+  const clean = (v: unknown, n: number) => str(v).replace(CTRL, " ").trim().slice(0, n);
+  const contact = clean(contactInput, 60);
+  const message = clean(messageInput, 300);
+  if (contact.length < 5) return fail("INVALID_INPUT", "연락받을 전화번호나 이메일을 적어 주세요.");
+  const id = store.newId();
+  return store.run(async (tx) => {
+    const u = await tx.get("users", actor.uid);
+    tx.set("inquiries", id, {
+      userId: actor.uid, userName: str(u?.name) || actor.name, email: str(u?.email) || actor.email,
+      method: methodInput === "transfer" ? "transfer" : "card", contact, message, status: "open", createdAt: nowMs(),
+    });
+    return { id };
+  });
+}
+
+export async function markInquiryDone(store: Store, actor: Actor, idInput: unknown): Promise<{ id: string }> {
+  requireAdminActor(actor);
+  const id = str(idInput);
+  return store.run(async (tx) => {
+    const d = await tx.get("inquiries", id);
+    if (!d) fail("NOT_FOUND", "문의를 찾지 못했습니다.");
+    tx.set("inquiries", id, { status: "answered", answeredAt: nowMs() });
+    return { id };
   });
 }
 
@@ -707,7 +845,7 @@ function toOrder(d: Doc, withSupply: boolean): OrderView {
   return o;
 }
 
-const newestFirst = (a: OrderView, b: OrderView) => b.createdAt - a.createdAt;
+const newestFirst = (a: { createdAt: number }, b: { createdAt: number }) => b.createdAt - a.createdAt;
 
 /** 구매: 잔액 − 상품값, 종목 사용액 + 상품값, 재고 − 수량. 추가 적립 없음. */
 export async function buy(
@@ -908,6 +1046,8 @@ export interface SupplierHome {
   /** 관리자가 볼 때: 고를 수 있는 업체 목록 */
   suppliers: Array<{ uid: string; name: string; points: number }>;
   stockoutPenaltyEnabled: boolean;
+  /** 이 업체가 건 광고 (관리자는 전체) */
+  ads: AdView[];
 }
 
 /** 업체 페이지 데이터. 업체는 자기 것만, 관리자는 전체를 본다. */
@@ -930,6 +1070,7 @@ export async function supplierHome(store: Store, actor: Actor): Promise<Supplier
     orders: orders.map((d) => toOrder(d, true)).sort(newestFirst),
     suppliers: suppliers.map((d) => ({ uid: d.id, name: str(d.supplierName) || str(d.name), points: num(d.supplierPoints) })),
     stockoutPenaltyEnabled: readSettings(settings).stockoutPenaltyEnabled,
+    ads: (await store.list("ads", isSupplier ? [["supplierUid", actor.uid]] : undefined)).map(toAd).sort(newestFirst),
   };
 }
 
@@ -1001,6 +1142,14 @@ export async function resolveOrder(
     ? (await store.list("fees", [["fromUid", str(peek.buyerUid)], ["status", "red"]])).sort((a, b) => num(a.createdAt) - num(b.createdAt))
     : [];
   const releaseIds = redFees.map(() => store.newId());
+  const res = await resolveOrderTx(store, actor, orderId, result, ids, redFees, releaseIds);
+  if (res.status === "completed") await adAfterSale(store, orderId);
+  return res;
+}
+
+async function resolveOrderTx(
+  store: Store, actor: Actor, orderId: string, result: "completed" | "stockout", ids: string[], redFees: Doc[], releaseIds: string[],
+): Promise<{ status: "completed" | "stockout"; refund: number; compensation: number }> {
   return store.run(async (tx) => {
     const o = await tx.get("orders", orderId);
     if (!o) return fail("NOT_FOUND", "주문을 찾을 수 없습니다.");
@@ -1146,6 +1295,11 @@ export interface OpexSummary {
   /** 소개 감사 포인트를 돈으로 달라고 한 포인트 합계 / 실제 보낼 돈 합계 */
   adCashPoints: number;
   adCashPay: number;
+  /** 초록불 소개 감사 포인트 가운데 광고비에서 준 금액 (회사 부담이 아님) */
+  referralFeesFromAds: number;
+  /** 계약 업체 광고: 받은 광고비 합계(돌려준 것 제외) / 그 가운데 회원에게 준(약속한) 금액 */
+  adBudget: number;
+  adPaid: number;
   /** 돈이 나가는 계정별 합계 (임시 배정): 데이터비용 = 캐시백, 마케팅비용 = 초록불 소개 감사 포인트 */
   expenseData: number;
   expenseMarketing: number;
@@ -1180,25 +1334,102 @@ export interface AdminHome {
   /** 상담 대기 중인 회원 */
   holds: Array<{ uid: string; name: string; email: string; reason: string; at: number }>;
   summary: OpexSummary;
+  /** 100만원 결제 한 건씩 */
+  payments: PaymentView[];
+  /** 결제창에서 남긴 문의 */
+  inquiries: InquiryView[];
+  /** 소개 감사 포인트 한 건씩 */
+  fees: AdminFeeView[];
+  members: MemberView[];
+  ledger: LedgerView;
+  /** 입금 확인을 기다리는 결제 신청 */
+  payRequests: Array<{ id: string; userName: string; email: string; method: "card" | "transfer"; contact: string; createdAt: number }>;
+  ads: AdView[];
+  /** 업체에 보낸 정산 기록 */
+  settlements: Array<{ id: string; supplierUid: string; supplierName: string; amount: number; note: string; createdAt: number }>;
 }
+
+export interface PaymentView {
+  id: string; uid: string; name: string; email: string; payMethod: "card" | "transfer"; amount: number; createdAt: number;
+  /** 그 회차의 지금 상태: using 쓰는 중 · use 추가 포인트를 포인트로 씀 · cashback 캐시백 · unused 안 쓴 금액 환불 */
+  state: "using" | "use" | "cashback" | "unused";
+}
+export interface InquiryView { id: string; userName: string; email: string; method: "card" | "transfer"; contact: string; message: string; status: "open" | "answered"; createdAt: number }
+export interface AdminFeeView {
+  id: string; partnerName: string; partnerEmail: string; fromName: string; amount: number; status: "green" | "red";
+  marginSoFar: number; marginNeeded: number; createdAt: number;
+}
+export interface MemberView {
+  uid: string; name: string; email: string; paid: number; cashedOut: number; cashLimit: number; balance: number; locked: number;
+  adPoints: number; adPending: number; referred: number; hold: boolean; left: boolean; rejoinAt: number; createdAt: number;
+}
+/** 총량 검산 — 회원 포인트(쓸 수 있는 + 잠긴)와 업체 적립금이 거래 기록의 합과 같은지 */
+export interface LedgerRow { key: string; count: number; member: number; supplier: number }
+export interface LedgerView { rows: LedgerRow[]; memberLeft: number; supplierLeft: number; memberRight: number; supplierRight: number; balanced: boolean }
+
 
 export async function adminHome(store: Store, actor: Actor): Promise<AdminHome> {
   requireAdminActor(actor);
-  const [users, products, orders, txs, refunds, settings] = await Promise.all([
+  const [users, products, orders, txs, refunds, settings, feeDocs, inquiryDocs, payReqDocs, adDocs, settleDocs] = await Promise.all([
     store.list("users"),
     store.list("products"),
     store.list("orders"),
     store.list("transactions"),
     store.list("refunds"),
     store.run((tx) => tx.get("settings", "system")),
+    store.list("fees"),
+    store.list("inquiries"),
+    store.list("payRequests", [["status", "waiting"]]),
+    store.list("ads"),
+    store.list("settlements"),
   ]);
+  const userById: Record<string, Doc> = {};
+  for (const u of users) userById[u.id] = u;
+  // 결제 목록: 회원마다 거래를 시간순으로 보며, 결제 뒤에 온 정리(포인트로 쓰기 · 캐시백 · 환불)를 그 회차의 상태로 적는다
+  const payments: PaymentView[] = [];
+  const openPay: Record<string, PaymentView> = {};
+  // 총량 검산: 거래 종류별로 회원 쪽(쓸 수 있는 + 잠긴)과 업체 쪽 증감을 모은다. 옛 방식 거래는 legacy 한 줄.
+  const ledgerRows: Record<string, LedgerRow> = {};
+  for (const t of [...txs].sort((a, b) => num(a.createdAt) - num(b.createdAt))) {
+    const type = str(t.type) || "spend";
+    const isNew = typeof t.totalDelta === "number" || typeof t.supplierDelta === "number" || typeof t.depositDelta === "number";
+    const key = isNew ? type : "legacy";
+    const row = (ledgerRows[key] ||= { key, count: 0, member: 0, supplier: 0 });
+    row.count += 1;
+    if (isNew) {
+      row.member += num(t.totalDelta) + num(t.depositDelta);
+      row.supplier += num(t.supplierDelta);
+    } else {
+      row.member +=
+        type === "spend" ? num(t.totalAccumulation) - (t.source === "card_codef" ? 0 : num(t.amount))
+        : type === "withdrawal_request" || type === "reward_lock" ? -num(t.amount)
+        : type === "reward_out" ? 0
+        : num(t.totalAccumulation) || num(t.amount);
+    }
+    const uid = str(t.consumerId);
+    if (type === "activation") {
+      const u = userById[uid];
+      const pv: PaymentView = {
+        id: t.id, uid, name: str(u?.name), email: str(u?.email), payMethod: t.payMethod === "transfer" ? "transfer" : "card",
+        amount: num(t.amount), createdAt: num(t.createdAt), state: "using",
+      };
+      payments.push(pv);
+      openPay[uid] = pv;
+    } else if (openPay[uid] && (type === "deposit_use" || type === "deposit_refund" || type === "unused_refund")) {
+      openPay[uid].state = type === "deposit_use" ? "use" : type === "deposit_refund" ? "cashback" : "unused";
+      delete openPay[uid];
+    }
+  }
   const s: OpexSummary = {
     cashIn: 0, pointsIssued: 0, bonus: 0, referralFees: 0, opex: 0, salesCompleted: 0, supplyCompleted: 0,
     margin: 0, salesPending: 0, stockoutComp: 0, pointsOutstanding: 0, supplierPayable: 0,
     paidActivations: 0, depositHeld: 0,
     depositUsed: 0, depositRefundRequested: 0, depositRefundPaid: 0, referralFeesPending: 0,
     unusedRefundRequested: 0, bonusForfeited: 0, adCashPoints: 0, adCashPay: 0, expenseData: 0, expenseMarketing: 0,
+    referralFeesFromAds: 0, adBudget: 0, adPaid: 0,
   };
+  for (const f of feeDocs) if (f.status !== "red" && str(f.adId)) s.referralFeesFromAds += num(f.amount);
+  for (const a of adDocs) { s.adBudget += num(a.budget) - num(a.refunded); s.adPaid += num(a.paid) + num(a.pending); }
   const feeByPartner: Record<string, number> = {};
   for (const t of txs) {
     if (t.type === "activation") {
@@ -1226,7 +1457,7 @@ export async function adminHome(store: Store, actor: Actor): Promise<AdminHome> 
     }
   }
   s.bonus -= s.bonusForfeited;
-  s.opex = s.bonus + s.referralFees;
+  s.opex = s.bonus + s.referralFees - s.referralFeesFromAds;
   for (const r of refunds) {
     if (r.kind === "unused") s.unusedRefundRequested += num(r.amount);
     else if (r.kind === "ad_cash") { s.adCashPoints += num(r.amount); s.adCashPay += num(r.pay); }
@@ -1236,7 +1467,7 @@ export async function adminHome(store: Store, actor: Actor): Promise<AdminHome> 
     }
   }
   s.expenseData = s.depositRefundRequested;
-  s.expenseMarketing = s.referralFees;
+  s.expenseMarketing = s.referralFees - s.referralFeesFromAds;
   s.margin = s.salesCompleted - s.supplyCompleted;
   const referredCount: Record<string, number> = {};
   const productCount: Record<string, number> = {};
@@ -1273,6 +1504,44 @@ export async function adminHome(store: Store, actor: Actor): Promise<AdminHome> 
       .filter((u) => u.hold === true)
       .map((u) => ({ uid: u.id, name: str(u.name), email: str(u.email), reason: str(u.holdReason), at: num(u.holdAt) })),
     summary: s,
+    payments: payments.sort(newestFirst),
+    inquiries: inquiryDocs
+      .map((d) => ({
+        id: d.id, userName: str(d.userName), email: str(d.email), method: (d.method === "transfer" ? "transfer" : "card") as InquiryView["method"],
+        contact: str(d.contact), message: str(d.message), status: (d.status === "answered" ? "answered" : "open") as InquiryView["status"], createdAt: num(d.createdAt),
+      }))
+      .sort(newestFirst),
+    fees: feeDocs
+      .map((f) => ({
+        id: f.id, partnerName: str(userById[str(f.partnerUid)]?.name), partnerEmail: str(userById[str(f.partnerUid)]?.email), fromName: str(f.fromName),
+        amount: num(f.amount), status: (f.status === "red" ? "red" : "green") as AdminFeeView["status"],
+        marginSoFar: num(f.marginSoFar), marginNeeded: num(f.marginNeeded), createdAt: num(f.createdAt),
+      }))
+      .sort(newestFirst),
+    members: users
+      .map((u) => ({
+        uid: u.id, name: str(u.name), email: str(u.email), paid: num(u.depositTotal), cashedOut: num(u.cashedOut),
+        cashLimit: Math.max(0, num(u.depositTotal) - num(u.cashedOut)), balance: num(u.totalPoints), locked: num(u.depositPoints),
+        adPoints: num(u.achievementPoints), adPending: num(u.pendingFeePoints), referred: referredCount[u.id] || 0,
+        hold: u.hold === true, left: u.left === true, rejoinAt: u.left === true ? rejoinAt(num(u.leftAt)) : 0, createdAt: num(u.createdAt),
+      }))
+      .sort(newestFirst),
+    payRequests: payReqDocs
+      .map((d) => ({ id: d.id, userName: str(d.userName), email: str(d.email), method: (d.method === "transfer" ? "transfer" : "card") as "card" | "transfer", contact: str(d.contact), createdAt: num(d.createdAt) }))
+      .sort(newestFirst),
+    ads: adDocs.map(toAd).sort(newestFirst),
+    settlements: settleDocs
+      .map((d) => ({ id: d.id, supplierUid: str(d.supplierUid), supplierName: str(d.supplierName), amount: num(d.amount), note: str(d.note), createdAt: num(d.createdAt) }))
+      .sort(newestFirst),
+    ledger: (() => {
+      const rows = Object.values(ledgerRows);
+      const legacyFunds = users.reduce((a, u) => a + num(u.betaTestFunds), 0);
+      if (legacyFunds) (rows.find((r) => r.key === "legacy") || rows[rows.push({ key: "legacy", count: 0, member: 0, supplier: 0 }) - 1]).member += legacyFunds;
+      const memberLeft = s.pointsOutstanding + s.depositHeld;
+      const memberRight = rows.reduce((a, r) => a + r.member, 0);
+      const supplierRight = rows.reduce((a, r) => a + r.supplier, 0);
+      return { rows, memberLeft, supplierLeft: s.supplierPayable, memberRight, supplierRight, balanced: memberLeft === memberRight && s.supplierPayable === supplierRight };
+    })(),
   };
 }
 
@@ -1311,8 +1580,11 @@ export async function setHold(store: Store, actor: Actor, emailInput: unknown, o
   const target = await findUserByEmail(store, emailInput);
   const reason = str(reasonInput).trim().slice(0, 80) || "상담원이 직접 표시";
   return store.run(async (tx) => {
-    await tx.get("users", target.id);
-    tx.set("users", target.id, on === false ? { hold: false, holdReason: "", cashbackStreak: 0 } : { hold: true, holdReason: reason, holdAt: nowMs() });
+    const cur = await tx.get("users", target.id);
+    // 탈퇴한 회원을 상담원이 풀면 90일이 지나지 않았어도 다시 가입할 수 있다 (5차 조정)
+    tx.set("users", target.id, on === false
+      ? { hold: false, holdReason: "", cashbackStreak: 0, ...(cur?.left === true ? { rejoinCleared: true } : {}) }
+      : { hold: true, holdReason: reason, holdAt: nowMs() });
     return { uid: target.id, hold: on !== false };
   });
 }
@@ -1375,12 +1647,279 @@ export async function setSupplyPrice(store: Store, actor: Actor, productIdInput:
   });
 }
 
+// ───────────────────────── 결제 신청 → 관리자 입금 확인 (5차 조정) ─────────────────────────
+
+/** 결제 신청. 결제 모듈을 붙이기 전까지는 회원이 신청하고, 관리자가 입금을 확인하면 120 장보기가 시작된다. */
+export async function requestPayment(store: Store, actor: Actor, methodInput: unknown, contactInput: unknown): Promise<{ id: string }> {
+  const contact = str(contactInput).replace(CTRL, " ").trim().slice(0, 60);
+  if (contact.length < 5) return fail("INVALID_INPUT", "연락받을 전화번호나 이메일을 적어 주세요.");
+  const waiting = await store.list("payRequests", [["userId", actor.uid], ["status", "waiting"]]);
+  if (waiting.length) return fail("CONFLICT", "이미 결제 신청을 하셨습니다. 입금 확인을 기다려 주세요.");
+  const id = store.newId();
+  return store.run(async (tx) => {
+    const u = await tx.get("users", actor.uid);
+    const s = readSettings(await tx.get("settings", "system"));
+    if (s.requirePartnerReferral && !str(u?.referredBy) && !str(u?.adId) && u?.isPartner !== true && !actor.isAdmin) {
+      fail("REFERRAL_REQUIRED", "지금은 비즈니스 파트너의 추천 코드를 등록한 회원만 시작할 수 있습니다.");
+    }
+    if (u?.left === true && u?.rejoinCleared !== true && nowMs() < rejoinAt(num(u?.leftAt))) {
+      fail("REJOIN_WAIT", `탈퇴한 뒤 ${REJOIN_WAIT_DAYS}일 동안은 다시 가입할 수 없습니다. ${ymd(rejoinAt(num(u?.leftAt)))}부터 상담 뒤에 진행할 수 있습니다.`);
+    }
+    if (u?.hold === true) fail("HOLD", HOLD_MESSAGE);
+    if (num(u?.depositPoints) > 0) fail("DEPOSIT_PENDING", "앞에서 받은 추가 20만P를 먼저 정리해 주세요.");
+    tx.set("payRequests", id, {
+      userId: actor.uid, userName: str(u?.name) || actor.name, email: str(u?.email) || actor.email,
+      method: methodInput === "transfer" ? "transfer" : "card", contact, status: "waiting", createdAt: nowMs(),
+    });
+    return { id };
+  });
+}
+
+export async function cancelPayment(store: Store, actor: Actor): Promise<{ cancelled: number }> {
+  const waiting = await store.list("payRequests", [["userId", actor.uid], ["status", "waiting"]]);
+  for (const r of waiting) {
+    await store.run(async (tx) => {
+      const d = await tx.get("payRequests", r.id);
+      if (d?.status === "waiting") tx.set("payRequests", r.id, { status: "cancelled", closedAt: nowMs() });
+    });
+  }
+  return { cancelled: waiting.length };
+}
+
+/** 관리자 입금 확인 — 신청한 회원의 120 장보기를 시작한다. 시작하지 못하면 신청을 대기로 되돌린다. */
+export async function confirmPayment(store: Store, actor: Actor, idInput: unknown): Promise<ActivateResult> {
+  requireAdminActor(actor);
+  const id = str(idInput);
+  const req = await store.run(async (tx) => {
+    const d = await tx.get("payRequests", id);
+    if (!d) return fail("NOT_FOUND", "결제 신청을 찾지 못했습니다.");
+    if (d.status !== "waiting") return fail("CONFLICT", "이미 처리한 신청입니다.");
+    tx.set("payRequests", id, { status: "confirmed", confirmedAt: nowMs(), confirmedBy: actor.uid });
+    return d;
+  });
+  const member: Actor = { uid: str(req.userId), email: str(req.email) || null, name: str(req.userName) || "회원", isAdmin: false };
+  try {
+    return await activate(store, member, "payment", req.method);
+  } catch (err) {
+    await store.run(async (tx) => {
+      await tx.get("payRequests", id);
+      tx.set("payRequests", id, { status: "waiting" });
+    });
+    throw err;
+  }
+}
+
+// ───────────────────────── 설정 한 벌 (문의 방식 · 계좌 안내 · 광고 두 길) ─────────────────────────
+
+export async function setConfig(store: Store, actor: Actor, patchInput: unknown): Promise<Settings> {
+  requireAdminActor(actor);
+  const p = (patchInput && typeof patchInput === "object" ? patchInput : {}) as Record<string, unknown>;
+  const text = (v: unknown, n: number) => str(v).replace(CTRL, " ").trim().slice(0, n);
+  const out: Record<string, unknown> = {};
+  if (p.contactMode === "form" || p.contactMode === "direct") out.contactMode = p.contactMode;
+  if (p.bankMode === "ask" || p.bankMode === "show") out.bankMode = p.bankMode;
+  if (typeof p.contactPhone === "string") out.contactPhone = text(p.contactPhone, 30);
+  if (typeof p.contactKakao === "string") out.contactKakao = text(p.contactKakao, 120);
+  if (typeof p.notifyEmail === "string") out.notifyEmail = text(p.notifyEmail, 80);
+  if (typeof p.notifyTelegram === "string") out.notifyTelegram = text(p.notifyTelegram, 40);
+  if (typeof p.bankAccount === "string") out.bankAccount = text(p.bankAccount, 80);
+  if (typeof p.adSignupTrack === "boolean") out.adSignupTrack = p.adSignupTrack;
+  if (typeof p.adBuyTrack === "boolean") out.adBuyTrack = p.adBuyTrack;
+  if (p.adDefaultShare !== undefined) {
+    const n = Number(p.adDefaultShare);
+    if (!Number.isInteger(n) || n < 1 || n > 100) return fail("INVALID_INPUT", "회원 몫은 1~100 사이의 정수(%)로 적어 주세요.");
+    out.adDefaultShare = n;
+  }
+  if (!Object.keys(out).length) return fail("INVALID_INPUT", "바꿀 설정이 없습니다.");
+  return store.run(async (tx) => {
+    const cur = await tx.get("settings", "system");
+    const next: Doc = { id: "system", ...(cur || {}), ...out };
+    if (readSettings(next).contactMode === "direct" && !str(next.contactPhone) && !str(next.contactKakao)) {
+      fail("INVALID_INPUT", "전화번호나 카카오톡 채널을 먼저 적어 주세요.");
+    }
+    if (readSettings(next).bankMode === "show" && str(next.bankAccount).length < 8) fail("INVALID_INPUT", "보여 줄 계좌(은행 · 계좌번호 · 예금주)를 먼저 적어 주세요.");
+    tx.set("settings", "system", out);
+    return readSettings(next);
+  });
+}
+
+// ───────────────────────── 업체 정산 ─────────────────────────
+
+/** 업체에 적립금을 돈으로 보낸 기록. 적립금이 그만큼 줄고 장부에 나온다. 앱이 돈을 보내지는 않는다. */
+export async function paySupplier(store: Store, actor: Actor, supplierUidInput: unknown, amountInput: unknown, noteInput: unknown): Promise<{ id: string; left: number }> {
+  requireAdminActor(actor);
+  const uid = str(supplierUidInput);
+  const amount = Number(amountInput);
+  if (!uid || !Number.isInteger(amount) || amount <= 0) return fail("INVALID_INPUT", "업체와 보낸 금액을 확인해 주세요.");
+  const id = store.newId();
+  return store.run(async (tx) => {
+    const sup = await tx.get("users", uid);
+    if (!sup || sup.isSupplier !== true) return fail("NOT_FOUND", "공급업체를 찾지 못했습니다.");
+    if (num(sup.supplierPoints) < amount) return fail("INVALID_INPUT", `이 업체에 줄 적립금은 ${num(sup.supplierPoints).toLocaleString()}P입니다. 그보다 많이 정산할 수 없습니다.`);
+    const now = nowMs();
+    const left = num(sup.supplierPoints) - amount;
+    tx.set("users", uid, { supplierPoints: left });
+    tx.set("settlements", id, { supplierUid: uid, supplierName: str(sup.supplierName) || str(sup.name), amount, note: str(noteInput).replace(CTRL, " ").trim().slice(0, 80), createdAt: now });
+    tx.set("transactions", id, { consumerId: uid, type: "supplier_payout", amount, totalAccumulation: 0, totalDelta: 0, supplierDelta: -amount, storeName: "업체 정산", createdAt: now });
+    return { id, left };
+  });
+}
+
+// ───────────────────────── 계약 업체 광고 (5차 조정) ─────────────────────────
+//  업체가 광고비를 건다(최소 10만원, 업체 적립금에서 뺌). 광고비 × 회원 몫(%) 이 회원에게 갈 수 있는 한도다.
+//   길 ① 광고 코드로 가입한 회원에게 가입 포인트 — 광고가 노출 목표와 판매 목표를 채운 뒤에 쓸 수 있다.
+//   길 ② 소개해서 구매가 일어나게 한 회원(구매한 회원의 소개자)에게 구매 금액의 몇 % — 구매가 끝나면 바로.
+//   그리고 광고비가 남아 있는 동안에는 소개 감사 포인트(5%)도 광고비에서 준다.
+
+export interface AdView {
+  id: string; supplierUid: string; supplierName: string; title: string; code: string;
+  budget: number; sharePercent: number; pool: number; paid: number; pending: number; remaining: number; feePaid: number;
+  signupAmount: number; buyPercent: number; signups: number;
+  exposures: number; exposureTarget: number; sales: number; salesTarget: number;
+  activated: boolean; status: "active" | "ended"; refunded: number; createdAt: number;
+}
+function toAd(d: Doc): AdView {
+  return {
+    id: d.id, supplierUid: str(d.supplierUid), supplierName: str(d.supplierName), title: str(d.title), code: str(d.code),
+    budget: num(d.budget), sharePercent: num(d.sharePercent), pool: num(d.pool), paid: num(d.paid), pending: num(d.pending), remaining: adRemaining(d), feePaid: num(d.feePaid),
+    signupAmount: num(d.signupAmount), buyPercent: num(d.buyPercent), signups: num(d.signups),
+    exposures: num(d.exposures), exposureTarget: num(d.exposureTarget), sales: num(d.sales), salesTarget: num(d.salesTarget),
+    activated: d.activated === true, status: d.status === "ended" ? "ended" : "active", refunded: num(d.refunded), createdAt: num(d.createdAt),
+  };
+}
+const adReached = (exposures: number, sales: number, ad: Doc | null) => exposures >= num(ad?.exposureTarget) && sales >= num(ad?.salesTarget);
+
+export interface AdInput { supplierUid?: unknown; title?: unknown; budget?: unknown; sharePercent?: unknown; signupAmount?: unknown; buyPercent?: unknown; exposureTarget?: unknown; salesTarget?: unknown }
+
+export async function createAd(store: Store, actor: Actor, input: AdInput): Promise<{ id: string; code: string }> {
+  requireAdminActor(actor);
+  const int = (v: unknown) => (Number.isInteger(Number(v)) ? Number(v) : NaN);
+  const uid = str(input.supplierUid);
+  const title = str(input.title).replace(CTRL, " ").trim().slice(0, 40);
+  const budget = int(input.budget);
+  const signupAmount = int(input.signupAmount ?? 0);
+  const buyPercent = Number(input.buyPercent ?? 0);
+  const exposureTarget = int(input.exposureTarget ?? 0);
+  const salesTarget = int(input.salesTarget ?? 0);
+  if (!uid || title.length < 2) return fail("INVALID_INPUT", "업체와 광고 이름을 적어 주세요.");
+  if (!(budget >= AD_MIN_BUDGET)) return fail("INVALID_INPUT", `광고비는 ${AD_MIN_BUDGET.toLocaleString()}원부터입니다.`);
+  if (!(signupAmount >= 0) || !(buyPercent >= 0 && buyPercent <= 50) || !(exposureTarget >= 0) || !(salesTarget >= 0)) return fail("INVALID_INPUT", "가입 포인트 · 구매 소개 비율(0~50%) · 노출 목표 · 판매 목표를 확인해 주세요.");
+  const id = store.newId();
+  const code = `AD${makeCode(store.newId())}`.slice(0, 10);
+  return store.run(async (tx) => {
+    const sup = await tx.get("users", uid);
+    const s = readSettings(await tx.get("settings", "system"));
+    if (!sup || sup.isSupplier !== true) return fail("NOT_FOUND", "공급업체를 찾지 못했습니다.");
+    if (num(sup.supplierPoints) < budget) return fail("INVALID_INPUT", `업체 적립금이 ${num(sup.supplierPoints).toLocaleString()}P라서 광고비 ${budget.toLocaleString()}원을 뺄 수 없습니다.`);
+    const share = input.sharePercent === undefined || input.sharePercent === "" ? s.adDefaultShare : int(input.sharePercent);
+    if (!(share >= 1 && share <= 100)) return fail("INVALID_INPUT", "회원 몫은 1~100%로 적어 주세요.");
+    const now = nowMs();
+    tx.set("users", uid, { supplierPoints: num(sup.supplierPoints) - budget });
+    tx.set("ads", id, {
+      supplierUid: uid, supplierName: str(sup.supplierName) || str(sup.name), title, code, budget, sharePercent: share, pool: Math.floor((budget * share) / 100),
+      paid: 0, pending: 0, feePaid: 0, signups: 0, signupAmount, buyPercent, exposureTarget, salesTarget, exposures: 0, sales: 0,
+      activated: exposureTarget === 0 && salesTarget === 0, status: "active", refunded: 0, createdAt: now,
+    });
+    tx.set("transactions", id, { consumerId: uid, type: "ad_budget", amount: budget, totalAccumulation: 0, totalDelta: 0, supplierDelta: -budget, storeName: `${title} 광고비`, adId: id, createdAt: now });
+    return { id, code };
+  });
+}
+
+/** 광고 끝내기 — 아직 약속하지 않은 회원 몫만큼의 광고비를 업체 적립금으로 돌려준다. 목표를 못 채웠으면 잠긴 가입 포인트도 함께 돌려준다. */
+export async function endAd(store: Store, actor: Actor, idInput: unknown): Promise<{ refund: number }> {
+  requireAdminActor(actor);
+  const id = str(idInput);
+  const txId = store.newId();
+  return store.run(async (tx) => {
+    const ad = await tx.get("ads", id);
+    if (!ad) return fail("NOT_FOUND", "광고를 찾지 못했습니다.");
+    if (ad.status !== "active") return fail("CONFLICT", "이미 끝난 광고입니다.");
+    const sup = await tx.get("users", str(ad.supplierUid));
+    const dropPending = ad.activated === true ? 0 : num(ad.pending);
+    const freePool = adRemaining(ad) + dropPending;
+    // 회원 몫이 80% 였다면 회원 몫 80 을 돌려줄 때 광고비 100 을 돌려준다 (회사 몫도 쓴 만큼만 받는다)
+    const refund = Math.min(num(ad.budget), Math.floor((freePool * 100) / Math.max(1, num(ad.sharePercent))));
+    const now = nowMs();
+    tx.set("ads", id, { status: "ended", endedAt: now, refunded: refund, pending: num(ad.pending) - dropPending });
+    if (refund > 0) {
+      tx.set("users", str(ad.supplierUid), { supplierPoints: num(sup?.supplierPoints) + refund });
+      tx.set("transactions", txId, { consumerId: str(ad.supplierUid), type: "ad_refund", amount: refund, totalAccumulation: 0, totalDelta: 0, supplierDelta: refund, storeName: `${str(ad.title)} 남은 광고비`, adId: id, createdAt: now });
+    }
+    return { refund };
+  });
+}
+
+export interface PublicAd { id: string; title: string; supplierName: string; code: string; signupAmount: number; buyPercent: number; activated: boolean; signupOn: boolean; buyOn: boolean }
+
+/** 회원에게 보이는 진행 중인 광고. 광고비 · 한도 같은 숫자는 내보내지 않는다. */
+export async function listAds(store: Store): Promise<PublicAd[]> {
+  const [ads, sd] = await Promise.all([store.list("ads", [["status", "active"]]), store.run((tx) => tx.get("settings", "system"))]);
+  const s = readSettings(sd);
+  return ads
+    .sort((a, b) => num(b.createdAt) - num(a.createdAt))
+    .map((d) => ({
+      id: d.id, title: str(d.title), supplierName: str(d.supplierName), code: str(d.code), signupAmount: num(d.signupAmount), buyPercent: num(d.buyPercent),
+      activated: d.activated === true, signupOn: s.adSignupTrack && adRemaining(d) > 0, buyOn: s.adBuyTrack && adRemaining(d) > 0,
+    }));
+}
+
+/** 광고가 회원 화면에 보였다는 기록. 한 회원이 하루에 한 번만 센다. 노출 목표를 채웠는지 여기서 본다. */
+export async function adView(store: Store, actor: Actor, idInput: unknown): Promise<{ counted: boolean }> {
+  const id = str(idInput);
+  if (!id) return fail("INVALID_INPUT", "광고를 확인해 주세요.");
+  const d = new Date(nowMs());
+  const key = `${id}_${actor.uid}_${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, "0")}${String(d.getDate()).padStart(2, "0")}`;
+  return store.run(async (tx) => {
+    const seen = await tx.get("adViews", key);
+    const ad = await tx.get("ads", id);
+    if (seen || !ad || ad.status !== "active") return { counted: false };
+    const exposures = num(ad.exposures) + 1;
+    tx.set("adViews", key, { adId: id, uid: actor.uid, createdAt: nowMs() });
+    tx.set("ads", id, { exposures, ...(ad.activated !== true && adReached(exposures, num(ad.sales), ad) ? { activated: true, activatedAt: nowMs() } : {}) });
+    return { counted: true };
+  });
+}
+
+/** 제공이 끝난 주문을 그 업체의 광고에 반영: 판매 목표에 쌓고, 구매한 회원의 소개자에게 구매 금액의 몇 % 를 광고비에서 준다. */
+async function adAfterSale(store: Store, orderId: string): Promise<void> {
+  const peek = await store.run((tx) => tx.get("orders", orderId));
+  if (!peek || peek.adCounted === true) return;
+  const ad0 = (await store.list("ads", [["supplierUid", str(peek.supplierUid)], ["status", "active"]])).sort((a, b) => num(a.createdAt) - num(b.createdAt))[0];
+  if (!ad0) return;
+  const txId = store.newId();
+  await store.run(async (tx) => {
+    const o = await tx.get("orders", orderId);
+    const ad = await tx.get("ads", ad0.id);
+    if (!o || o.adCounted === true || !ad || ad.status !== "active") return;
+    const s = readSettings(await tx.get("settings", "system"));
+    const buyer = await tx.get("users", str(o.buyerUid));
+    const introUid = str(buyer?.referredBy);
+    const intro = introUid && introUid !== str(o.supplierUid) ? await tx.get("users", introUid) : null;
+    const total = num(o.total);
+    const sales = num(ad.sales) + total;
+    const reward = s.adBuyTrack && intro ? Math.min(Math.floor((total * num(ad.buyPercent)) / 100), adRemaining(ad)) : 0;
+    const now = nowMs();
+    tx.set("orders", orderId, { adCounted: true });
+    tx.set("ads", ad.id, {
+      sales, paid: num(ad.paid) + reward,
+      ...(ad.activated !== true && adReached(num(ad.exposures), sales, ad) ? { activated: true, activatedAt: now } : {}),
+    });
+    if (reward > 0 && intro) {
+      tx.set("users", intro.id, adGain(intro, reward));
+      tx.set("transactions", txId, {
+        consumerId: intro.id, type: "ad_reward", amount: reward, totalAccumulation: reward, totalDelta: reward,
+        storeName: `${str(ad.title)} 광고 · 소개한 회원의 구매`, adId: ad.id, orderId, createdAt: now,
+      });
+    }
+  });
+}
+
 // ───────────────────────── 한 군데로 들어오는 문 ─────────────────────────
 
 export const OPS = [
-  "me", "registerReferral", "activate", "settleDeposit", "refundUnused", "leave", "requestAdCash", "listProducts", "buy", "myOrders", "myTransactions", "myFees", "ecosystem",
+  "me", "registerReferral", "requestPayment", "cancelPayment", "listAds", "adView", "settleDeposit", "refundUnused", "leave", "requestAdCash", "listProducts", "buy", "myOrders", "myTransactions", "myFees", "ecosystem",
   "supplierHome", "saveProduct", "resolveOrder",
-  "adminHome", "setSetting", "setPartner", "setSupplier", "setSupplyPrice", "markRefundPaid", "setAdCash", "setHold",
+  "adminHome", "setSetting", "setPartner", "setSupplier", "setSupplyPrice", "markRefundPaid", "setAdCash", "setHold", "askPayment", "markInquiryDone", "confirmPayment", "setConfig", "paySupplier", "createAd", "endAd",
 ] as const;
 export type Op = (typeof OPS)[number];
 
@@ -1388,9 +1927,19 @@ export async function dispatch(store: Store, actor: Actor, op: string, a: Record
   switch (op as Op) {
     case "me": return me(store, actor);
     case "registerReferral": return registerReferral(store, actor, a.code);
-    case "activate": return activate(store, actor, a.method, a.pay);
+    case "requestPayment": return requestPayment(store, actor, a.method, a.contact);
+    case "cancelPayment": return cancelPayment(store, actor);
+    case "confirmPayment": return confirmPayment(store, actor, a.id);
+    case "setConfig": return setConfig(store, actor, a.patch);
+    case "paySupplier": return paySupplier(store, actor, a.supplierUid, a.amount, a.note);
+    case "createAd": return createAd(store, actor, a as AdInput);
+    case "endAd": return endAd(store, actor, a.id);
+    case "listAds": return listAds(store);
+    case "adView": return adView(store, actor, a.id);
     case "settleDeposit": return settleDeposit(store, actor, a.choice, a.account, a.payout);
     case "refundUnused": return refundUnused(store, actor, a.confirm, a.account, a.payout);
+    case "askPayment": return askPayment(store, actor, a.method, a.contact, a.message);
+    case "markInquiryDone": return markInquiryDone(store, actor, a.id);
     case "leave": return leave(store, actor, a.confirm, a.account, a.payout, a.reason);
     case "requestAdCash": return requestAdCash(store, actor, a.amount, a.mode, a.account);
     case "setAdCash": return setAdCash(store, actor, a.on, a.offAt);

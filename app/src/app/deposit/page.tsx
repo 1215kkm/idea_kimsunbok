@@ -3,8 +3,9 @@
 import Link from "next/link";
 import { useState } from "react";
 import { market, marketErrorMessage, won } from "@/lib/market-client";
-import { ACCOUNT_UNIT, CASHBACK_WAIT_BUSINESS_DAYS, DEPOSIT_POINTS } from "@/lib/business-model";
-import type { ActivateResult } from "@/lib/market-core";
+import { ACCOUNT_UNIT, CASHBACK_WAIT_BUSINESS_DAYS, DEPOSIT_POINTS, REJOIN_WAIT_DAYS } from "@/lib/business-model";
+import type { MeView } from "@/lib/market-core";
+import { isConfigured } from "@/lib/firebase";
 import AccountSteps, { accountStep } from "@/components/AccountSteps";
 import { Card, Help, Loading, Notice, PageShell, SectionTitle, btnLine, btnPrimary, inputCls, useMe } from "@/components/Ui";
 
@@ -35,6 +36,52 @@ function Payout({ card, payout, setPayout, account, setAccount, id }: {
   );
 }
 
+const STEPS = [
+  ["결제 신청", "결제창에서 신청합니다. 카드와 계좌 입금 가운데 고릅니다."],
+  ["입금 확인", "담당자가 입금을 확인하면 내 포인트 120만P가 생깁니다. 100만P는 바로 쓰고 20만P는 잠겨 있습니다."],
+  ["100만P 쓰기", "계약 업체의 상품을 포인트로 삽니다. 쓰는 도중 그만두면 안 쓴 금액을 돌려받습니다(추가 20만P는 사라집니다)."],
+  ["추가 20만P 받기", `100만P를 다 쓰면 20만P를 포인트로 쓰거나 캐시백 20만원으로 받습니다. 캐시백은 결제한 날부터 ${CASHBACK_WAIT_BUSINESS_DAYS}영업일 뒤부터입니다.`],
+] as const;
+
+/** 결제한 뒤의 차례 — 지금 어디인지(at) 를 굵게 보여 준다 */
+function Process({ at }: { at: number }) {
+  return (
+    <ol className="mt-3 space-y-1.5 text-sm" aria-label="결제 뒤의 차례">
+      {STEPS.map(([t, d], i) => (
+        <li key={t} className="rounded-lg p-2" style={{ background: i === at ? "var(--input-bg)" : undefined }}>
+          <b>{i + 1}. {t}{i === at ? " ← 지금" : i < at ? " ✓" : ""}</b>
+          <div style={{ color: "var(--text-muted)" }}>{d}</div>
+        </li>
+      ))}
+    </ol>
+  );
+}
+
+/** 입금 계좌와 문의처 — 관리자 설정의 스위치를 따른다 */
+function PayGuide({ s, method }: { s: MeView["settings"]; method: "card" | "transfer" }) {
+  return (
+    <div className="mt-2 rounded-lg p-2 text-sm" style={{ background: "var(--input-bg)" }}>
+      {method === "transfer" && (
+        <div>
+          <b>입금할 계좌</b>: {s.bankMode === "show" && s.bankAccount ? s.bankAccount : "문의하시면 안내해 드립니다."}
+        </div>
+      )}
+      {s.contactMode === "direct" ? (
+        <div>
+          <b>문의</b>:{" "}
+          {s.contactPhone && <a className="font-bold underline" href={`tel:${s.contactPhone.replace(/[^0-9+]/g, "")}`}>{s.contactPhone}</a>}
+          {s.contactPhone && s.contactKakao ? " · " : ""}
+          {s.contactKakao && (/^https?:\/\//.test(s.contactKakao)
+            ? <a className="font-bold underline" href={s.contactKakao} target="_blank" rel="noreferrer">카카오톡 채널</a>
+            : <span>카카오톡 채널 {s.contactKakao}</span>)}
+        </div>
+      ) : (
+        <div><b>문의</b>: 결제창의 「문의하기」에 남기시면 적어 주신 연락처로 답을 드립니다.</div>
+      )}
+    </div>
+  );
+}
+
 export default function ActivatePage() {
   const { user, me, reload, error } = useMe();
   const [busy, setBusy] = useState("");
@@ -45,6 +92,9 @@ export default function ActivatePage() {
   const [askUnused, setAskUnused] = useState(false);
   const [pay, setPay] = useState<"card" | "transfer">("card");
   const [payout, setPayout] = useState<"card" | "account">("card");
+  const [payWin, setPayWin] = useState(false);
+  const [contact, setContact] = useState("");
+  const [question, setQuestion] = useState("");
 
   if (!user || !me) return <PageShell title="120 장보기">{error ? <Notice tone="error">{error}</Notice> : <Loading />}</PageShell>;
 
@@ -68,10 +118,24 @@ export default function ActivatePage() {
     }
   };
 
-  const activate = () =>
+  const request = () =>
     run("payment", async () => {
-      const r = await market<ActivateResult>(user, "activate", { method: "payment", pay });
-      return `120 장보기를 시작했습니다. 내 포인트 ${won(r.points + r.deposit)} (지금 쓸 수 있는 ${won(r.points)} + 잠긴 ${won(r.deposit)}).`;
+      await market(user, "requestPayment", { method: pay, contact });
+      setPayWin(false);
+      return "결제 신청을 받았습니다. 입금이 확인되면 120 장보기가 시작됩니다.";
+    });
+
+  const cancelRequest = () =>
+    run("cancel", async () => {
+      await market(user, "cancelPayment", {});
+      return "결제 신청을 취소했습니다.";
+    });
+
+  const ask = () =>
+    run("ask", async () => {
+      await market(user, "askPayment", { method: pay, contact, message: question });
+      setQuestion("");
+      return "문의를 남겼습니다. 적어 주신 연락처로 안내드리겠습니다.";
     });
 
   const settle = (choice: "use" | "refund") =>
@@ -125,7 +189,12 @@ export default function ActivatePage() {
     <PageShell title="120 장보기" sub="100만원으로 120만원어치 · 결제 → 100만P 쓰기 → 추가 20만P 받기">
       {ok && <Notice tone="ok">{ok} {me.balance > 0 && <Link href="/stores" className="underline">상품 보러 가기</Link>}</Notice>}
       {fail && <Notice tone="error">{fail}</Notice>}
-      {me.hold && <Notice tone="warn">상담 대기 중입니다. 상담원이 확인하고 연락드린 뒤에 결제와 구매를 다시 할 수 있습니다.</Notice>}
+      {me.left && (
+        <Notice tone="warn">
+          탈퇴한 계정입니다. 탈퇴한 날부터 {REJOIN_WAIT_DAYS}일이 지난 {day(me.rejoinAt)}부터 다시 가입할 수 있고, 그때 상담원 확인을 거칩니다.
+        </Notice>
+      )}
+      {me.hold && !me.left && <Notice tone="warn">상담 대기 중입니다. 상담원이 확인하고 연락드린 뒤에 결제와 구매를 다시 할 수 있습니다.</Notice>}
 
       <Card>
         <SectionTitle>지금 단계</SectionTitle>
@@ -152,14 +221,63 @@ export default function ActivatePage() {
           <div className="mt-3 text-xs font-bold" style={{ color: "var(--text-muted)" }}>결제 방법</div>
           <div className="mt-1 grid grid-cols-2 gap-2">
             <button type="button" aria-pressed={pay === "card"} onClick={() => setPay("card")} className={pickCls} style={pay === "card" ? picked : unpicked}>카드</button>
-            <button type="button" aria-pressed={pay === "transfer"} onClick={() => setPay("transfer")} className={pickCls} style={pay === "transfer" ? picked : unpicked}>계좌이체</button>
+            <button type="button" aria-pressed={pay === "transfer"} onClick={() => setPay("transfer")} className={pickCls} style={pay === "transfer" ? picked : unpicked}>계좌 입금</button>
           </div>
 
-          <button type="button" onClick={activate} disabled={!!busy || !me.canActivate || me.hold} className={`${btnPrimary} mt-4 w-full`}>
-            {busy === "payment" ? "시작하는 중…" : `${ACCOUNT_UNIT.toLocaleString()}원 결제하고 시작`}
-          </button>
+          {me.payRequest ? (
+            <section aria-label="결제 신청 상태" className="mt-4 rounded-xl border p-3" style={{ borderColor: "var(--primary)" }}>
+              <h3 className="text-sm font-black">결제 신청을 받았습니다 · 입금 확인을 기다리는 중</h3>
+              <Help className="mt-1">
+                {day(me.payRequest.createdAt)}에 {me.payRequest.method === "card" ? "카드" : "계좌 입금"}으로 신청하셨습니다. 관리자가 입금을 확인하면 아래 2번부터 진행됩니다.
+              </Help>
+              <PayGuide s={me.settings} method={me.payRequest.method} />
+              <Process at={1} />
+              {!isConfigured && (
+                <Help className="mt-2">
+                  체험 모드에서는 <Link href="/admin/deposits" className="font-bold underline">관리자 화면의 「결제」 메뉴</Link>에서 「입금 확인」을 직접 눌러 볼 수 있습니다.
+                </Help>
+              )}
+              <button type="button" onClick={cancelRequest} disabled={!!busy} className={`${btnLine} mt-3 w-full`} style={{ borderColor: "var(--input-border)" }}>
+                {busy === "cancel" ? "취소하는 중…" : "결제 신청 취소"}
+              </button>
+            </section>
+          ) : !payWin ? (
+            <button type="button" onClick={() => setPayWin(true)} disabled={!!busy || !me.canActivate || me.hold} className={`${btnPrimary} mt-4 w-full`}>
+              {`${ACCOUNT_UNIT.toLocaleString()}원 결제하기`}
+            </button>
+          ) : (
+            <section aria-label="결제창" className="mt-4 rounded-xl border p-3" style={{ borderColor: "var(--primary)" }}>
+              <div className="flex items-center justify-between">
+                <h3 className="text-sm font-black">결제창 · {pay === "card" ? "카드" : "계좌 입금"} {ACCOUNT_UNIT.toLocaleString()}원</h3>
+                <button type="button" onClick={() => setPayWin(false)} className="min-h-11 px-2 text-sm font-bold underline">닫기</button>
+              </div>
+              <Notice tone="warn">
+                {pay === "card"
+                  ? "카드 결제 모듈을 연동하는 중입니다. 지금은 결제 신청을 남기시면 담당자가 결제 방법을 안내해 드립니다."
+                  : "계좌 입금 자동 확인을 연동하는 중입니다. 지금은 결제 신청을 남기고 입금하시면 담당자가 확인합니다."}
+              </Notice>
+              <PayGuide s={me.settings} method={pay} />
+              <label className="mt-3 block text-xs font-bold" htmlFor="ask-contact" style={{ color: "var(--text-muted)" }}>연락받을 전화번호 또는 이메일</label>
+              <input id="ask-contact" value={contact} onChange={(e) => setContact(e.target.value)} className={`${inputCls} mt-1`} maxLength={60} placeholder="예) 010-1234-5678" />
+              <button type="button" onClick={request} disabled={!!busy || contact.trim().length < 5} className={`${btnPrimary} mt-3 w-full`}>
+                {busy === "payment" ? "신청하는 중…" : "결제 신청"}
+              </button>
+              <Help className="mt-1">신청한 뒤 입금이 확인되면 120 장보기가 시작됩니다. 확인 전에는 포인트가 생기지 않습니다.</Help>
+              {me.settings.contactMode === "form" && (
+                <div className="mt-4 border-t pt-3" style={{ borderColor: "var(--card-border)" }}>
+                  <div className="text-sm font-bold">문의하기</div>
+                  <label className="mt-2 block text-xs font-bold" htmlFor="ask-text" style={{ color: "var(--text-muted)" }}>물어볼 내용 (위에 적은 연락처로 답을 드립니다)</label>
+                  <textarea id="ask-text" value={question} onChange={(e) => setQuestion(e.target.value)} className={`${inputCls} mt-1`} rows={2} maxLength={300} placeholder="예) 언제부터 카드로 결제할 수 있나요?" />
+                  <button type="button" onClick={ask} disabled={!!busy || contact.trim().length < 5 || question.trim().length < 2} className={`${btnLine} mt-2 w-full`} style={{ borderColor: "var(--input-border)" }}>
+                    {busy === "ask" ? "보내는 중…" : "문의 남기기"}
+                  </button>
+                </div>
+              )}
+              <Process at={0} />
+            </section>
+          )}
           <Help className="mt-2">
-            지금은 시험 단계라 실제 결제 없이 시작됩니다. 안 쓴 금액은 돌려받을 수 있고(추가 20만P는 사라짐), 추가 20만P를 캐시백으로 받는 것은 결제한 날부터 {CASHBACK_WAIT_BUSINESS_DAYS}영업일 뒤부터입니다.
+            안 쓴 금액은 돌려받을 수 있고(추가 20만P는 사라짐), 추가 20만P를 캐시백으로 받는 것은 결제한 날부터 {CASHBACK_WAIT_BUSINESS_DAYS}영업일 뒤부터입니다.
           </Help>
 
           <div className="mt-4 border-t pt-4" style={{ borderColor: "var(--card-border)" }}>
@@ -181,6 +299,10 @@ export default function ActivatePage() {
       {/* 3단계: 사용 */}
       {step === 3 && (
         <>
+          <Card>
+            <SectionTitle>결제 뒤의 차례</SectionTitle>
+            <Process at={2} />
+          </Card>
           <Card>
             <SectionTitle>100만P 쓰기</SectionTitle>
             <div className="mb-2 rounded-xl p-3 text-sm" style={{ background: "var(--input-bg)" }}>
@@ -206,6 +328,7 @@ export default function ActivatePage() {
       {step === 4 && (
         <Card>
           <SectionTitle>추가 {won(me.depositPoints)} 어떻게 받을까요</SectionTitle>
+          <Process at={3} />
           <div className="grid gap-3 sm:grid-cols-2">
             <div className="rounded-xl border p-3" style={{ borderColor: "var(--card-border)" }}>
               <div className="text-sm font-bold">포인트로 쓰기</div>

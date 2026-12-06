@@ -2,6 +2,7 @@ import Link from "next/link";
 import {
   ACCOUNT_UNIT, CASHBACK_STREAK_HOLD, CASHBACK_WAIT_BUSINESS_DAYS, DEPOSIT_POINTS, EXPENSE_ACCOUNTS,
   REFERRAL_FEE_PERCENT, REFERRAL_RELEASE_PERCENT, STOCKOUT_COMP_PERCENT, referralFee,
+  REJOIN_WAIT_DAYS,
 } from "@/lib/business-model";
 import { Card, Help, Notice, PageShell, SectionTitle } from "@/components/Ui";
 import { btnLine, btnPrimary } from "@/lib/ui-classes";
@@ -45,6 +46,7 @@ const ARTICLES: Array<{ title: string; items: string[] }> = [
     `결제한 적이 없는 회원은 소개 감사 포인트를 누적 ${P(ACCOUNT_UNIT)}까지 받습니다. 결제한 회원은 제한 없이 받습니다.`,
     "소개 감사 포인트는 상품 구매에 씁니다. 회사가 따로 열어 둔 기간에는 돈으로 바꿀 수 있으며, 바꿀 수 있는 금액은 회원이 낸 돈에서 이미 돈으로 받은 금액(캐시백 포함)을 뺀 범위 안입니다.",
     "돈으로 바꿀 때는 세금계산서를 발행하고 부가가치세를 포함한 금액을 받거나, 부가가치세와 원천징수세(3.3%)를 뺀 금액을 받습니다.",
+    "계약 업체가 광고비를 건 동안에는 그 광고의 코드로 가입한 회원과, 소개한 회원이 그 업체의 상품을 사게 한 회원이 광고 포인트를 받을 수 있습니다. 광고 포인트는 업체가 건 광고비 한도 안에서만 나가며, 가입으로 받은 광고 포인트는 그 광고가 정해 둔 노출 · 판매 목표를 채운 뒤부터 쓸 수 있습니다. 광고 포인트를 돈으로 바꿀 때에도 위의 범위가 그대로 적용됩니다.",
     `돈으로 바꾸는 기능을 닫을 때 회사는 닫는 날짜를 미리 정해 회원 화면에 알립니다. 지급은 회사의 「${EXPENSE_ACCOUNTS.marketing}」 계정에서 합니다.`,
   ] },
   { title: "제7조 (상담 뒤 진행)", items: [
@@ -62,6 +64,7 @@ const ARTICLES: Array<{ title: string; items: string[] }> = [
   { title: "제10조 (탈퇴)", items: [
     "회원은 언제든 탈퇴할 수 있습니다. 탈퇴할 때 결제하고 아직 쓰지 않은 금액은 제5조와 같은 셈으로 돌려받습니다.",
     "탈퇴하면 추가 포인트와 남은 포인트(소개 감사 포인트 포함)는 사라집니다. 이미 주문한 상품과 이미 신청한 지급은 그대로 진행합니다.",
+    `탈퇴한 회원은 탈퇴한 날부터 ${REJOIN_WAIT_DAYS}일 동안 다시 가입할 수 없습니다. 다시 가입할 때는 상담원의 확인을 거치며, 상담원이 확인한 경우에는 그 기간이 지나기 전에도 다시 가입할 수 있습니다.`,
     "거래 기록은 법이 정한 기간 동안 보관합니다.",
   ] },
   { title: "부칙", items: [

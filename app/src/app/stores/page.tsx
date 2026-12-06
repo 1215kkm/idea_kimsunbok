@@ -4,9 +4,9 @@ import Link from "next/link";
 import { Suspense, useCallback, useEffect, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { market, marketErrorMessage, won } from "@/lib/market-client";
-import type { ProductView } from "@/lib/market-core";
+import type { ProductView, PublicAd } from "@/lib/market-core";
 import { CATEGORIES, isCategoryId } from "@/lib/business-model";
-import { Card, Help, Loading, Notice, PageShell, btnLine, btnPrimary, useMe } from "@/components/Ui";
+import { SectionTitle, Card, Help, Loading, Notice, PageShell, btnLine, btnPrimary, useMe } from "@/components/Ui";
 
 function ShopInner() {
   const { user, me, reload, error } = useMe();
@@ -18,6 +18,21 @@ function ShopInner() {
   const [confirmId, setConfirmId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ tone: "ok" | "error"; text: string } | null>(null);
+  const [ads, setAds] = useState<PublicAd[]>([]);
+
+  // 진행 중인 계약 업체 광고를 보여 주고, 보였다는 것을 한 번씩 적는다 (한 회원 하루 한 번만 세어진다)
+  useEffect(() => {
+    if (!user) return;
+    let off = false;
+    market<PublicAd[]>(user, "listAds")
+      .then((list) => {
+        if (off) return;
+        setAds(list);
+        list.forEach((a) => { market(user, "adView", { id: a.id }).catch(() => {}); });
+      })
+      .catch(() => {});
+    return () => { off = true; };
+  }, [user]);
 
   const loadProducts = useCallback(async () => {
     if (!user) return;
@@ -58,6 +73,26 @@ function ShopInner() {
 
   return (
     <PageShell title="쇼핑" sub={`잔액 ${won(me.balance)} · 계약 업체의 상품과 서비스`}>
+      {ads.length > 0 && (
+        <Card>
+          <SectionTitle>계약 업체 광고 {ads.length}건</SectionTitle>
+          <ul className="space-y-2 text-sm">
+            {ads.map((a) => (
+              <li key={a.id} className="rounded-xl border p-3" style={{ borderColor: "var(--card-border)" }}>
+                <b>{a.title}</b> <span style={{ color: "var(--text-muted)" }}>· {a.supplierName}</span>
+                {a.signupOn && a.signupAmount > 0 && (
+                  <div>
+                    새로 가입하는 분이 광고 코드 <b>{a.code}</b>를 넣으면 {won(a.signupAmount)}를 받습니다.{" "}
+                    {a.activated ? "바로 쓸 수 있습니다." : "이 광고가 노출 · 판매 목표를 채운 뒤부터 쓸 수 있습니다."}
+                  </div>
+                )}
+                {a.buyOn && a.buyPercent > 0 && <div>내가 소개한 회원이 이 업체 상품을 사면 구매 금액의 {a.buyPercent}%를 받습니다.</div>}
+              </li>
+            ))}
+          </ul>
+          <Help className="mt-2">포인트는 업체가 건 광고비 한도 안에서만 나갑니다. 광고비가 다 쓰이면 끝납니다.</Help>
+        </Card>
+      )}
       {msg && <Notice tone={msg.tone}>{msg.text}</Notice>}
 
       {/* 종목 고르기 */}

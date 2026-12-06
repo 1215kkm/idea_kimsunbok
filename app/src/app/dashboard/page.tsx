@@ -6,7 +6,7 @@ import { isConfigured } from "@/lib/firebase";
 import { market, marketErrorMessage, won } from "@/lib/market-client";
 import { DEMO_PARTNER_CODE } from "@/lib/market-demo";
 import type { FeeView, MeView, OrderView } from "@/lib/market-core";
-import { REFERRAL_FEE_PERCENT, REFERRAL_RELEASE_PERCENT, adCashBreakdown, type AdCashMode } from "@/lib/business-model";
+import { REFERRAL_FEE_PERCENT, REFERRAL_RELEASE_PERCENT, adCashBreakdown, type AdCashMode, REJOIN_WAIT_DAYS } from "@/lib/business-model";
 import AccountSteps from "@/components/AccountSteps";
 import EcoSummary, { useEcosystem } from "@/components/EcoLight";
 import { Card, Help, Loading, Notice, PageShell, SectionTitle, btnLine, btnPrimary, fmtDate, inputCls, useMe } from "@/components/Ui";
@@ -78,7 +78,17 @@ export default function DashboardPage() {
       </div>
 
       {msg && <Notice tone={msg.tone}>{msg.text}</Notice>}
-      {me.hold && <Notice tone="warn">상담 대기 중입니다. 상담원이 확인하고 연락드린 뒤에 결제와 구매를 다시 할 수 있습니다.</Notice>}
+      {me.left && (
+        <Notice tone="warn">
+          탈퇴한 계정입니다. 탈퇴한 날부터 {REJOIN_WAIT_DAYS}일이 지난 {new Date(me.rejoinAt).toLocaleDateString("ko-KR", { year: "numeric", month: "long", day: "numeric" })}부터 다시 가입할 수 있고, 그때 상담원 확인을 거칩니다.
+        </Notice>
+      )}
+      {me.adPending > 0 && (
+        <Notice tone="info">
+          「{me.adName}」 광고 코드로 받은 가입 포인트 {won(me.adPending)}가 잠겨 있습니다. 이 광고가 노출 · 판매 목표를 채우면 쓸 수 있습니다.
+        </Notice>
+      )}
+      {me.hold && !me.left && <Notice tone="warn">상담 대기 중입니다. 상담원이 확인하고 연락드린 뒤에 결제와 구매를 다시 할 수 있습니다.</Notice>}
 
       <Card>
         <SectionTitle right={<Link href="/deposit" className="text-xs font-bold text-[#3B4CCA] underline">자세히</Link>}>내 계정 단계</SectionTitle>

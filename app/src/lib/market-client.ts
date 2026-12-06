@@ -7,7 +7,7 @@ import { dispatch, MarketError, type Op } from "./market-core";
 import { demoActor, demoStore } from "./market-demo";
 
 /** 데모에서는 누구나 업체·관리자 화면을 체험할 수 있게, 그 화면의 요청만 관리자 자격으로 돌린다 */
-const STAFF_OPS: Op[] = ["supplierHome", "saveProduct", "resolveOrder", "adminHome", "setSetting", "setPartner", "setSupplier", "setSupplyPrice", "markRefundPaid", "setAdCash", "setHold"];
+const STAFF_OPS: Op[] = ["supplierHome", "saveProduct", "resolveOrder", "adminHome", "setSetting", "setPartner", "setSupplier", "setSupplyPrice", "markRefundPaid", "setAdCash", "setHold", "markInquiryDone", "confirmPayment", "setConfig", "paySupplier", "createAd", "endAd"];
 
 export async function market<T>(
   user: { email?: string | null; displayName?: string | null },
