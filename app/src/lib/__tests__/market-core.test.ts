@@ -601,11 +601,13 @@ describe("5차 조정 (버전 3.10)", () => {
     await expect(core.requestPayment(store, actor("kim"), "card", "010-1111-2222")).rejects.toMatchObject({ code: "CONFLICT" });
     expect((await core.me(store, actor("kim"))).payRequest).toMatchObject({ id, method: "transfer" });
     expect((await core.adminHome(store, admin(actor))).payRequests).toHaveLength(1);
-    await expect(core.confirmPayment(store, actor("kim"), id)).rejects.toMatchObject({ code: "FORBIDDEN" });
-    await core.confirmPayment(store, admin(actor), id);
+    await expect(core.confirmPayment(store, actor("kim"), id, "김입금")).rejects.toMatchObject({ code: "FORBIDDEN" });
+    await expect(core.confirmPayment(store, admin(actor), id, "")).rejects.toMatchObject({ code: "INVALID_INPUT" });
+    await core.confirmPayment(store, admin(actor), id, "김입금");
+    expect((await core.adminHome(store, admin(actor))).payments[0]).toMatchObject({ payerName: "김입금", payMethod: "transfer" });
     const me = await core.me(store, actor("kim"));
     expect(me).toMatchObject({ balance: 1_000_000, depositPoints: 200_000, payMethod: "transfer", payRequest: null });
-    await expect(core.confirmPayment(store, admin(actor), id)).rejects.toMatchObject({ code: "CONFLICT" });
+    await expect(core.confirmPayment(store, admin(actor), id, "김입금")).rejects.toMatchObject({ code: "CONFLICT" });
     await expect(core.dispatch(store, actor("kim"), "activate", {})).rejects.toMatchObject({ code: "INVALID_INPUT" });
   });
 
@@ -681,38 +683,104 @@ describe("5차 조정 (버전 3.10)", () => {
     expect(ledgerBalanced(get())).toBe(true);
   });
 
-  it("길 ②: 소개한 회원이 그 업체 상품을 사면 소개자가 구매 금액의 10%를 광고비에서 바로 받는다. 스위치를 끄면 주지 않는다", async () => {
+  it("길 ②: 상품 공유 링크로 들어와 사면 링크를 만든 회원이 구매 금액의 10%를 광고비에서 받는다. 스위치를 끄면 주지 않는다", async () => {
     const { store, actor, get } = await withAd();
-    await core.registerReferral(store, actor("lee"), "PARTNER1");
-    await pay(store, actor("lee")); // 소개 감사 포인트 5만P (첫 1건 초록불) — 광고비에서
-    const before = (await core.me(store, actor("partner"))).balance;
-    expect(before).toBe(50_000);
-    const o = await core.buy(store, actor("lee"), "cream", 2); // 20만
+    await pay(store, actor("lee"));
+    await core.me(store, actor("sharer")); // 가입하면 내 코드가 생긴다
+    const code = get().users.sharer.partnerCode as string;
+    const o = await core.buy(store, actor("lee"), "cream", 2, code); // 20만
     await core.resolveOrder(store, actor("shop"), o.orderId, "completed");
-    expect((await core.me(store, actor("partner"))).balance).toBe(before + 20_000);
+    expect((await core.me(store, actor("sharer"))).balance).toBe(20_000);
+    // 내 링크로 내가 사면 세지 않는다. 링크 없이 사도 주지 않는다 (산 회원의 소개자에게는 가지 않는다)
+    await core.registerReferral(store, actor("lee"), "PARTNER1");
+    const mine = await core.buy(store, actor("lee"), "rice", 1, get().users.lee.partnerCode);
+    await core.resolveOrder(store, actor("shop"), mine.orderId, "completed");
+    expect((await core.me(store, actor("partner"))).balance).toBe(0);
     await core.setConfig(store, admin(actor), { adBuyTrack: false });
-    const o2 = await core.buy(store, actor("lee"), "rice", 1);
+    const o2 = await core.buy(store, actor("lee"), "rice", 1, code);
     await core.resolveOrder(store, actor("shop"), o2.orderId, "completed");
-    expect((await core.me(store, actor("partner"))).balance).toBe(before + 20_000);
+    expect((await core.me(store, actor("sharer"))).balance).toBe(20_000);
     const home = await core.adminHome(store, admin(actor));
-    expect(home.ads[0]).toMatchObject({ paid: 70_000, feePaid: 50_000, sales: 250_000 });
-    // 광고비에서 준 소개 감사 포인트는 회사 영업비에서 빠진다
-    expect(home.summary).toMatchObject({ referralFees: 50_000, referralFeesFromAds: 50_000, expenseMarketing: 0 });
+    expect(home.ads[0]).toMatchObject({ paid: 20_000, feePaid: 0, sales: 300_000 });
+    expect(home.ads[0].events).toMatchObject({ order: 3 });
     expect(ledgerBalanced(get())).toBe(true);
   });
 
-  it("주는 금액은 광고비 한도를 넘지 않고, 광고를 끝내면 남은 광고비가 업체 적립금으로 돌아온다", async () => {
-    const { store, actor, ad, get } = await withAd({ budget: 100_000, sharePercent: 80, signupAmount: 50_000, exposureTarget: 99 });
+  it("추천 코드와 광고 코드를 둘 다 넣을 수 있고, 소개 감사 포인트는 그 광고 코드로 가입한 회원의 결제일 때만 광고비에서 준다", async () => {
+    const { store, actor, ad, get } = await withAd();
+    // 광고 코드 없이 추천 코드만: 회사 부담
+    await core.registerReferral(store, actor("lee"), "PARTNER1");
+    await pay(store, actor("lee"));
+    let home = await core.adminHome(store, admin(actor));
+    expect(home.summary).toMatchObject({ referralFees: 50_000, referralFeesFromAds: 0 });
+    // 둘 다: 광고비에서
+    await core.registerReferral(store, actor("kim"), ad.code);
+    await core.me(store, actor("p2")); // 다른 소개자 (첫 소개는 바로 초록불)
+    const p2 = get().users.p2.partnerCode as string;
+    await core.registerReferral(store, actor("kim"), p2);
+    await expect(core.registerReferral(store, actor("kim"), ad.code)).rejects.toMatchObject({ code: "CONFLICT" });
+    await expect(core.registerReferral(store, actor("kim"), "PARTNER1")).rejects.toMatchObject({ code: "CONFLICT" });
+    expect(await core.me(store, actor("kim"))).toMatchObject({ hasPartnerCode: true, hasAdCode: true, adPending: 30_000 });
+    await pay(store, actor("kim"));
+    home = await core.adminHome(store, admin(actor));
+    expect(home.ads[0]).toMatchObject({ feePaid: 50_000, pending: 30_000 });
+    expect(home.summary).toMatchObject({ referralFees: 100_000, referralFeesFromAds: 50_000 });
+    // 광고 코드는 가입하고 7일 안에만 (결제한 뒤여도 됨)
+    expect((await core.me(store, actor("lee"))).canAdCode).toBe(true);
+    get().users.old = { name: "old", email: "old@x.kr", totalPoints: 0, createdAt: Date.now() - 8 * 86_400_000 };
+    expect((await core.me(store, actor("old"))).canAdCode).toBe(false);
+    await expect(core.registerReferral(store, actor("old"), ad.code)).rejects.toMatchObject({ code: "INVALID_INPUT" });
+    await core.registerReferral(store, actor("lee"), ad.code);
+    expect(ledgerBalanced(get())).toBe(true);
+  });
+
+  it("주는 금액은 광고비 한도를 넘지 않는다. 「끝날 때 주지 않음」 계약은 목표를 못 채우면 잠긴 가입 포인트가 사라지고 광고비 전액이 돌아온다", async () => {
+    const { store, actor, ad, get } = await withAd({ budget: 100_000, sharePercent: 80, signupAmount: 50_000, exposureTarget: 99, payOnEnd: false });
     await core.registerReferral(store, actor("a1"), ad.code);
     await core.registerReferral(store, actor("a2"), ad.code); // 한도 8만 가운데 3만만 남음
     expect((await core.me(store, actor("a2"))).adPending).toBe(30_000);
     await core.registerReferral(store, actor("a3"), ad.code);
     expect((await core.me(store, actor("a3"))).adPending).toBe(0);
-    // 목표를 못 채우고 끝냄 → 잠긴 가입 포인트는 없어지고 광고비 전액이 돌아온다
     expect(await core.endAd(store, admin(actor), ad.id)).toEqual({ refund: 100_000 });
     expect(get().users.shop.supplierPoints).toBe(1_000_000);
-    expect((await core.me(store, actor("a1"))).adPending).toBe(0);
+    expect(await core.me(store, actor("a1"))).toMatchObject({ adPending: 0, balance: 0 });
     await expect(core.registerReferral(store, actor("a4"), ad.code)).rejects.toMatchObject({ code: "NOT_FOUND" });
     expect(ledgerBalanced(get())).toBe(true);
+  });
+
+  it("「끝날 때 그대로 줌」 계약(처음 값)은 광고 기간이 지나면 목표와 상관없이 가입 포인트가 풀리고, 남은 광고비만 돌아온다", async () => {
+    let now = Date.UTC(2026, 11, 1);
+    core.setClock(() => now);
+    try {
+      const { store, actor, ad, get } = await withAd({ budget: 100_000, signupAmount: 30_000, exposureTarget: 99, periodDays: 7 });
+      await core.registerReferral(store, actor("a1"), ad.code);
+      now += 6 * 86_400_000;
+      expect(await core.dispatch(store, actor("a1"), "me", {})).toMatchObject({ adPending: 30_000, balance: 0 });
+      now += 2 * 86_400_000; // 기간이 지남 — 화면을 열 때 끝난다
+      expect(await core.dispatch(store, actor("a1"), "me", {})).toMatchObject({ adPending: 0, balance: 30_000 });
+      const home = await core.adminHome(store, admin(actor));
+      expect(home.ads[0]).toMatchObject({ status: "ended", payOnEnd: true, refunded: 70_000, paid: 30_000, pending: 0 });
+      expect(get().users.shop.supplierPoints).toBe(970_000);
+      expect(ledgerBalanced(get())).toBe(true);
+    } finally {
+      core.setClock(null);
+    }
+  });
+
+  it("광고의 단계를 따로 적는다: 노출 · 누름 · 머묾 · 상품 자세히 · 사기 · 주문", async () => {
+    const { store, actor, ad } = await withAd();
+    await core.adView(store, actor("kim"), ad.id);
+    for (const kind of ["click", "dwell", "detail", "cart", "cart"]) await core.adEvent(store, actor("kim"), ad.id, kind, "cream");
+    await expect(core.adEvent(store, actor("kim"), ad.id, "order", "cream")).rejects.toMatchObject({ code: "INVALID_INPUT" });
+    await pay(store, actor("kim"));
+    await core.buy(store, actor("kim"), "cream", 1);
+    expect((await core.adminHome(store, admin(actor))).ads[0].events).toEqual({ view: 1, click: 1, dwell: 1, detail: 1, cart: 2, order: 1 });
+  });
+
+  it("회원마다 추천 코드가 겹치지 않는다 (300명)", async () => {
+    const { store, actor, get } = setup();
+    for (let i = 0; i < 300; i++) await core.me(store, actor(`m${i}`));
+    const codes = Object.values(get().users).map((u) => u.partnerCode).filter(Boolean);
+    expect(new Set(codes).size).toBe(codes.length);
   });
 });

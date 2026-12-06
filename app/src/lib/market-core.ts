@@ -12,6 +12,7 @@ import {
   ACCOUNT_UNIT,
   ACHIEVEMENT_TARGET,
   CASHBACK_STREAK_HOLD,
+  AD_CODE_DAYS,
   AD_MIN_BUDGET, AD_DEFAULT_SHARE_PERCENT, REJOIN_WAIT_DAYS, rejoinAt, CASHBACK_WAIT_BUSINESS_DAYS,
   addBusinessDays,
   adCashBreakdown,
@@ -161,12 +162,13 @@ const HOLD_MESSAGE = "상담 뒤에 진행할 수 있습니다. 상담원이 확
 
 const CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 function makeCode(seed: string): string {
-  // 저장소 id(무작위)를 읽기 쉬운 6글자 코드로 바꾼다
-  let h = 0;
+  // 저장소 id(무작위)를 읽기 쉬운 6글자 코드로 바꾼다.
+  // 글자마다 섞은 값의 윗자리를 쓴다 — 아랫자리만 쓰면 코드가 32가지밖에 나오지 않아 회원끼리 코드가 겹친다.
+  let h = 2166136261;
   let out = "";
   for (let i = 0; i < 6; i++) {
-    for (const ch of seed + i) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
-    out += CODE_ALPHABET[h % CODE_ALPHABET.length];
+    for (const ch of seed + i) h = Math.imul(h ^ ch.charCodeAt(0), 16777619) >>> 0;
+    out += CODE_ALPHABET[(h >>> 13) % CODE_ALPHABET.length];
   }
   return out;
 }
@@ -189,6 +191,11 @@ export interface MeView {
   supplierName: string;
   isAdmin: boolean;
   hasReferral: boolean;
+  /** 소개자의 추천 코드를 넣었는지 · 광고 코드를 넣었는지 (둘 다 넣을 수 있다) */
+  hasPartnerCode: boolean;
+  hasAdCode: boolean;
+  /** 광고 코드를 아직 넣을 수 있는지 (가입하고 7일 안, 아직 안 넣음) */
+  canAdCode: boolean;
   /** 활성화하려면 추천 코드를 먼저 넣어야 하는 상태 */
   needsReferral: boolean;
   /** 버전 3 — 계정 단계: pending(가입만 함, 대기 100만P) → active(쓸 수 있음) */
@@ -306,6 +313,9 @@ function toMe(actor: Actor, u: Doc | null, settings: Settings): MeView {
     supplierName: str(u?.supplierName),
     isAdmin: actor.isAdmin,
     hasReferral,
+    hasPartnerCode: !!str(u?.referredBy),
+    hasAdCode: !!str(u?.adId),
+    canAdCode: !str(u?.adId) && (!u || nowMs() <= num(u.createdAt) + AD_CODE_DAYS * 86_400_000),
     needsReferral,
     categories: CATEGORIES.map((c) => ({
       id: c.id,
@@ -338,7 +348,7 @@ export async function me(store: Store, actor: Actor): Promise<MeView> {
     let cur: Doc = u ? { ...u, partnerCode: code } : { id: actor.uid, partnerCode: code };
     if (!u) {
       tx.set("users", actor.uid, { name: actor.name, email: actor.email, role: "consumer", totalPoints: 0, depositTotal: 0, partnerCode: code, createdAt: nowMs() });
-    } else if (ad && ad.activated === true) {
+    } else if (ad && (ad.activated === true || (ad.status === "ended" && ad.releaseOnEnd === true))) {
       const gain = adGain(u, adPending);
       tx.set("users", actor.uid, { ...gain, adPending: 0, partnerCode: code });
       tx.set("ads", ad.id, { pending: Math.max(0, num(ad.pending) - adPending), paid: num(ad.paid) + adPending });
@@ -360,7 +370,7 @@ export async function me(store: Store, actor: Actor): Promise<MeView> {
   });
 }
 
-/** 파트너 추천 코드 등록. 한 번만 가능. 등록하면 「초기 가입자」가 되어 종목 한도 없이 쓴다. */
+/** 추천 코드 등록. 소개자의 코드 한 번, 광고 코드 한 번 — 둘 다 넣을 수 있다 (6차 조정). 등록하면 「초기 가입자」가 되어 종목 한도 없이 쓴다. */
 export async function registerReferral(store: Store, actor: Actor, codeInput: unknown): Promise<{ partnerName: string }> {
   const code = str(codeInput).trim().toUpperCase();
   if (!/^[A-Z0-9]{4,12}$/.test(code)) fail("INVALID_INPUT", "추천 코드 형식이 올바르지 않습니다.");
@@ -376,7 +386,7 @@ export async function registerReferral(store: Store, actor: Actor, codeInput: un
   if (str(partner.referredBy) === actor.uid) fail("INVALID_INPUT", "내가 소개한 회원의 코드는 등록할 수 없습니다.");
   return store.run(async (tx) => {
     const u = await tx.get("users", actor.uid);
-    if (str(u?.referredBy) || str(u?.adId)) fail("CONFLICT", "이미 추천 코드를 등록했습니다.");
+    if (str(u?.referredBy)) fail("CONFLICT", "이미 추천 코드를 등록했습니다. 광고 코드는 따로 한 번 넣을 수 있습니다.");
     tx.set("users", actor.uid, {
       ...(u ? {} : { name: actor.name, email: actor.email, role: "consumer", totalPoints: 0, depositTotal: 0, createdAt: nowMs() }),
       referredBy: partner.id,
@@ -394,7 +404,8 @@ async function registerAdCode(store: Store, actor: Actor, adId: string): Promise
     const s = readSettings(await tx.get("settings", "system"));
     const ad = await tx.get("ads", adId);
     if (!ad || ad.status !== "active") fail("NOT_FOUND", "끝난 광고의 코드입니다.");
-    if (str(u?.referredBy) || str(u?.adId)) fail("CONFLICT", "이미 추천 코드를 등록했습니다.");
+    if (str(u?.adId)) fail("CONFLICT", "이미 광고 코드를 등록했습니다. 소개자의 추천 코드는 따로 한 번 넣을 수 있습니다.");
+    if (u && nowMs() > num(u.createdAt) + AD_CODE_DAYS * 86_400_000) fail("INVALID_INPUT", `광고 코드는 가입한 날부터 ${AD_CODE_DAYS}일 안에만 넣을 수 있습니다.`);
     if (str(ad?.supplierUid) === actor.uid) fail("INVALID_INPUT", "내 업체의 광고 코드는 등록할 수 없습니다.");
     const grant = s.adSignupTrack ? Math.max(0, Math.min(num(ad?.signupAmount), adRemaining(ad))) : 0;
     tx.set("users", actor.uid, {
@@ -429,10 +440,9 @@ export interface ActivateResult {
  *  결제 없이 100만P 를 한꺼번에 여는 길은 없다 — 광고포인트는 생기는 만큼 소개자 잔액에 하나씩 쌓인다.
  * 앞 회차 보증금이 남아 있으면(아직 정리 전) 새로 활성화할 수 없다.
  */
-export async function activate(store: Store, actor: Actor, methodInput: unknown, payInput?: unknown): Promise<ActivateResult> {
+export async function activate(store: Store, actor: Actor, methodInput: unknown, payInput?: unknown, payerInput?: unknown): Promise<ActivateResult> {
+  const payerName = str(payerInput).replace(CTRL, " ").trim().slice(0, 30);
   const payMethod = payInput === "transfer" ? "transfer" : "card";
-  // 광고비가 있는 동안에는 소개 감사 포인트를 광고비에서 준다: 가장 먼저 시작한 광고부터 (5차 조정)
-  const fundAd = (await store.list("ads", [["status", "active"]])).sort((a, b) => num(a.createdAt) - num(b.createdAt)).find((a) => adRemaining(a) > 0);
   if (methodInput !== "payment" && methodInput !== undefined) return fail("INVALID_INPUT", "활성화는 100만원 결제로만 할 수 있습니다.");
   const method = "payment" as const;
   const depositTxId = store.newId();
@@ -443,7 +453,8 @@ export async function activate(store: Store, actor: Actor, methodInput: unknown,
     const s = readSettings(await tx.get("settings", "system"));
     const referredBy = str(u?.referredBy);
     const partner = referredBy ? await tx.get("users", referredBy) : null;
-    const adDoc = fundAd ? await tx.get("ads", fundAd.id) : null;
+    // 소개 감사 포인트를 광고비에서 주는 것은 이 회원이 그 광고의 코드로 가입했을 때만 (6차 조정)
+    const adDoc = str(u?.adId) ? await tx.get("ads", str(u?.adId)) : null;
     if (s.requirePartnerReferral && !referredBy && !str(u?.adId) && u?.isPartner !== true && !actor.isAdmin) {
       fail("REFERRAL_REQUIRED", "지금은 비즈니스 파트너의 추천 코드를 등록한 회원만 활성화할 수 있습니다.");
     }
@@ -474,6 +485,7 @@ export async function activate(store: Store, actor: Actor, methodInput: unknown,
       type: "activation",
       method,
       payMethod,
+      ...(payerName ? { payerName } : {}),
       // amount = 들어온 현금
       amount: ACCOUNT_UNIT,
       points: ACCOUNT_UNIT,
@@ -853,14 +865,19 @@ export async function buy(
   actor: Actor,
   productIdInput: unknown,
   qtyInput: unknown,
+  sharerInput?: unknown,
 ): Promise<{ orderId: string; total: number; newBalance: number }> {
+  // 상품 공유 링크로 들어와 샀으면 링크를 만든 회원을 주문에 적어 둔다 (본인 링크는 세지 않는다)
+  const sharerCode = str(sharerInput).trim().toUpperCase();
+  const sharer = /^[A-Z0-9]{4,12}$/.test(sharerCode) ? (await store.list("users", [["partnerCode", sharerCode]]))[0] : undefined;
+  const sharerUid = sharer && sharer.id !== actor.uid ? sharer.id : "";
   const productId = str(productIdInput);
   if (!productId) fail("INVALID_INPUT", "상품을 골라 주세요.");
   if (!isInt(qtyInput) || qtyInput < 1 || qtyInput > 999) fail("INVALID_INPUT", "수량은 1개부터 999개까지입니다.");
   const qty = qtyInput as number;
   const orderId = store.newId();
   const txId = store.newId();
-  return store.run(async (tx) => {
+  const done = await store.run(async (tx) => {
     const u = await tx.get("users", actor.uid);
     const p = await tx.get("products", productId);
     if (u?.hold === true) fail("HOLD", HOLD_MESSAGE);
@@ -890,6 +907,7 @@ export async function buy(
       buyerName: str(u?.name) || actor.name,
       supplierUid: str(p.supplierUid),
       supplierName: str(p.supplierName),
+      ...(sharerUid && sharerUid !== str(p.supplierUid) ? { sharerUid } : {}),
       productId,
       productName: str(p.name),
       categoryId,
@@ -912,8 +930,16 @@ export async function buy(
       orderId,
       createdAt: nowMs(),
     });
-    return { orderId, total, newBalance };
+    return { orderId, total, newBalance, supplierUid: str(p.supplierUid) };
   });
+  // 그 업체가 건 광고가 있으면 「주문」 단계로 적는다. 적지 못해도 주문은 그대로 둔다.
+  try {
+    const ad = (await store.list("ads", [["supplierUid", done.supplierUid], ["status", "active"]])).sort((a, b) => num(a.createdAt) - num(b.createdAt))[0];
+    if (ad) await logAdEvent(store, ad.id, "order", actor.uid, productId);
+  } catch {
+    // 기록만 빠진다
+  }
+  return { orderId: done.orderId, total: done.total, newBalance: done.newBalance };
 }
 
 export async function myOrders(store: Store, actor: Actor): Promise<OrderView[]> {
@@ -1351,6 +1377,8 @@ export interface AdminHome {
 
 export interface PaymentView {
   id: string; uid: string; name: string; email: string; payMethod: "card" | "transfer"; amount: number; createdAt: number;
+  /** 관리자가 입금을 확인하며 적은 입금자 이름 */
+  payerName: string;
   /** 그 회차의 지금 상태: using 쓰는 중 · use 추가 포인트를 포인트로 씀 · cashback 캐시백 · unused 안 쓴 금액 환불 */
   state: "using" | "use" | "cashback" | "unused";
 }
@@ -1411,7 +1439,7 @@ export async function adminHome(store: Store, actor: Actor): Promise<AdminHome> 
       const u = userById[uid];
       const pv: PaymentView = {
         id: t.id, uid, name: str(u?.name), email: str(u?.email), payMethod: t.payMethod === "transfer" ? "transfer" : "card",
-        amount: num(t.amount), createdAt: num(t.createdAt), state: "using",
+        amount: num(t.amount), createdAt: num(t.createdAt), payerName: str(t.payerName), state: "using",
       };
       payments.push(pv);
       openPay[uid] = pv;
@@ -1687,19 +1715,21 @@ export async function cancelPayment(store: Store, actor: Actor): Promise<{ cance
 }
 
 /** 관리자 입금 확인 — 신청한 회원의 120 장보기를 시작한다. 시작하지 못하면 신청을 대기로 되돌린다. */
-export async function confirmPayment(store: Store, actor: Actor, idInput: unknown): Promise<ActivateResult> {
+export async function confirmPayment(store: Store, actor: Actor, idInput: unknown, payerInput?: unknown): Promise<ActivateResult> {
   requireAdminActor(actor);
   const id = str(idInput);
+  const payer = str(payerInput).replace(CTRL, " ").trim().slice(0, 30);
+  if (payer.length < 2) return fail("INVALID_INPUT", "입금자 이름을 적어 주세요.");
   const req = await store.run(async (tx) => {
     const d = await tx.get("payRequests", id);
     if (!d) return fail("NOT_FOUND", "결제 신청을 찾지 못했습니다.");
     if (d.status !== "waiting") return fail("CONFLICT", "이미 처리한 신청입니다.");
-    tx.set("payRequests", id, { status: "confirmed", confirmedAt: nowMs(), confirmedBy: actor.uid });
+    tx.set("payRequests", id, { status: "confirmed", confirmedAt: nowMs(), confirmedBy: actor.uid, payerName: payer });
     return d;
   });
   const member: Actor = { uid: str(req.userId), email: str(req.email) || null, name: str(req.userName) || "회원", isAdmin: false };
   try {
-    return await activate(store, member, "payment", req.method);
+    return await activate(store, member, "payment", req.method, payer);
   } catch (err) {
     await store.run(async (tx) => {
       await tx.get("payRequests", id);
@@ -1777,7 +1807,13 @@ export interface AdView {
   signupAmount: number; buyPercent: number; signups: number;
   exposures: number; exposureTarget: number; sales: number; salesTarget: number;
   activated: boolean; status: "active" | "ended"; refunded: number; createdAt: number;
+  /** 끝날 때 목표와 상관없이 잠긴 가입 포인트를 주는 계약인지 · 광고 기간이 끝나는 때(0 = 기간 없음) · 끝난 때 */
+  payOnEnd: boolean; endsAt: number; endedAt: number;
+  /** 단계별 기록: 노출 → 누름 → 10초 머묾 → 상품 자세히 → 사기(장바구니) → 주문 */
+  events: Record<AdEventKind | "view", number>;
 }
+export const AD_EVENT_KINDS = ["click", "dwell", "detail", "cart", "order"] as const;
+export type AdEventKind = (typeof AD_EVENT_KINDS)[number];
 function toAd(d: Doc): AdView {
   return {
     id: d.id, supplierUid: str(d.supplierUid), supplierName: str(d.supplierName), title: str(d.title), code: str(d.code),
@@ -1785,11 +1821,13 @@ function toAd(d: Doc): AdView {
     signupAmount: num(d.signupAmount), buyPercent: num(d.buyPercent), signups: num(d.signups),
     exposures: num(d.exposures), exposureTarget: num(d.exposureTarget), sales: num(d.sales), salesTarget: num(d.salesTarget),
     activated: d.activated === true, status: d.status === "ended" ? "ended" : "active", refunded: num(d.refunded), createdAt: num(d.createdAt),
+    payOnEnd: d.payOnEnd === true, endsAt: num(d.endsAt), endedAt: num(d.endedAt),
+    events: { view: num(d.exposures), click: num(d.evClick), dwell: num(d.evDwell), detail: num(d.evDetail), cart: num(d.evCart), order: num(d.evOrder) },
   };
 }
 const adReached = (exposures: number, sales: number, ad: Doc | null) => exposures >= num(ad?.exposureTarget) && sales >= num(ad?.salesTarget);
 
-export interface AdInput { supplierUid?: unknown; title?: unknown; budget?: unknown; sharePercent?: unknown; signupAmount?: unknown; buyPercent?: unknown; exposureTarget?: unknown; salesTarget?: unknown }
+export interface AdInput { supplierUid?: unknown; title?: unknown; budget?: unknown; sharePercent?: unknown; signupAmount?: unknown; buyPercent?: unknown; exposureTarget?: unknown; salesTarget?: unknown; payOnEnd?: unknown; periodDays?: unknown }
 
 export async function createAd(store: Store, actor: Actor, input: AdInput): Promise<{ id: string; code: string }> {
   requireAdminActor(actor);
@@ -1801,6 +1839,10 @@ export async function createAd(store: Store, actor: Actor, input: AdInput): Prom
   const buyPercent = Number(input.buyPercent ?? 0);
   const exposureTarget = int(input.exposureTarget ?? 0);
   const salesTarget = int(input.salesTarget ?? 0);
+  const periodDays = int(input.periodDays ?? 0);
+  // 끝날 때 목표와 상관없이 잠긴 가입 포인트를 주는지 — 계약마다 고른다. 적지 않으면 준다 (6차 조정)
+  const payOnEnd = input.payOnEnd !== false;
+  if (!(periodDays >= 0 && periodDays <= 365)) return fail("INVALID_INPUT", "광고 기간은 0(기간 없음)부터 365일까지입니다.");
   if (!uid || title.length < 2) return fail("INVALID_INPUT", "업체와 광고 이름을 적어 주세요.");
   if (!(budget >= AD_MIN_BUDGET)) return fail("INVALID_INPUT", `광고비는 ${AD_MIN_BUDGET.toLocaleString()}원부터입니다.`);
   if (!(signupAmount >= 0) || !(buyPercent >= 0 && buyPercent <= 50) || !(exposureTarget >= 0) || !(salesTarget >= 0)) return fail("INVALID_INPUT", "가입 포인트 · 구매 소개 비율(0~50%) · 노출 목표 · 판매 목표를 확인해 주세요.");
@@ -1819,28 +1861,37 @@ export async function createAd(store: Store, actor: Actor, input: AdInput): Prom
       supplierUid: uid, supplierName: str(sup.supplierName) || str(sup.name), title, code, budget, sharePercent: share, pool: Math.floor((budget * share) / 100),
       paid: 0, pending: 0, feePaid: 0, signups: 0, signupAmount, buyPercent, exposureTarget, salesTarget, exposures: 0, sales: 0,
       activated: exposureTarget === 0 && salesTarget === 0, status: "active", refunded: 0, createdAt: now,
+      payOnEnd, endsAt: periodDays > 0 ? now + periodDays * 86_400_000 : 0,
     });
     tx.set("transactions", id, { consumerId: uid, type: "ad_budget", amount: budget, totalAccumulation: 0, totalDelta: 0, supplierDelta: -budget, storeName: `${title} 광고비`, adId: id, createdAt: now });
     return { id, code };
   });
 }
 
-/** 광고 끝내기 — 아직 약속하지 않은 회원 몫만큼의 광고비를 업체 적립금으로 돌려준다. 목표를 못 채웠으면 잠긴 가입 포인트도 함께 돌려준다. */
+/** 광고 끝내기 (관리자). 기간이 지난 광고는 sweepAds 가 같은 셈으로 끝낸다. */
 export async function endAd(store: Store, actor: Actor, idInput: unknown): Promise<{ refund: number }> {
   requireAdminActor(actor);
-  const id = str(idInput);
+  return closeAd(store, str(idInput));
+}
+
+/**
+ * 광고를 끝낸다 — 아직 약속하지 않은 회원 몫만큼의 광고비를 업체 적립금으로 돌려준다.
+ * 잠긴 가입 포인트: 목표를 채웠거나 「끝날 때 그대로 줌」 계약이면 남겨 두고(회원이 앱을 열 때 풀린다), 아니면 없애고 광고비로 돌려준다.
+ */
+async function closeAd(store: Store, id: string): Promise<{ refund: number }> {
   const txId = store.newId();
   return store.run(async (tx) => {
     const ad = await tx.get("ads", id);
     if (!ad) return fail("NOT_FOUND", "광고를 찾지 못했습니다.");
     if (ad.status !== "active") return fail("CONFLICT", "이미 끝난 광고입니다.");
     const sup = await tx.get("users", str(ad.supplierUid));
-    const dropPending = ad.activated === true ? 0 : num(ad.pending);
+    const keep = ad.activated === true || ad.payOnEnd === true;
+    const dropPending = keep ? 0 : num(ad.pending);
     const freePool = adRemaining(ad) + dropPending;
     // 회원 몫이 80% 였다면 회원 몫 80 을 돌려줄 때 광고비 100 을 돌려준다 (회사 몫도 쓴 만큼만 받는다)
     const refund = Math.min(num(ad.budget), Math.floor((freePool * 100) / Math.max(1, num(ad.sharePercent))));
     const now = nowMs();
-    tx.set("ads", id, { status: "ended", endedAt: now, refunded: refund, pending: num(ad.pending) - dropPending });
+    tx.set("ads", id, { status: "ended", endedAt: now, refunded: refund, pending: num(ad.pending) - dropPending, releaseOnEnd: keep });
     if (refund > 0) {
       tx.set("users", str(ad.supplierUid), { supplierPoints: num(sup?.supplierPoints) + refund });
       tx.set("transactions", txId, { consumerId: str(ad.supplierUid), type: "ad_refund", amount: refund, totalAccumulation: 0, totalDelta: 0, supplierDelta: refund, storeName: `${str(ad.title)} 남은 광고비`, adId: id, createdAt: now });
@@ -1849,7 +1900,37 @@ export async function endAd(store: Store, actor: Actor, idInput: unknown): Promi
   });
 }
 
-export interface PublicAd { id: string; title: string; supplierName: string; code: string; signupAmount: number; buyPercent: number; activated: boolean; signupOn: boolean; buyOn: boolean }
+/** 기간이 지난 광고를 끝낸다. 화면을 열 때마다 불린다. */
+async function sweepAds(store: Store): Promise<void> {
+  const now = nowMs();
+  const due = (await store.list("ads", [["status", "active"]])).filter((a) => num(a.endsAt) > 0 && num(a.endsAt) <= now);
+  for (const a of due) {
+    try { await closeAd(store, a.id); } catch { /* 다른 요청이 먼저 끝냈다 */ }
+  }
+}
+
+/** 광고의 단계 하나를 적는다: 숫자를 올리고, 누가 언제 무엇을 했는지 한 줄 남긴다. */
+async function logAdEvent(store: Store, adId: string, kind: AdEventKind, uid: string, productId: string): Promise<{ counted: boolean }> {
+  const field = { click: "evClick", dwell: "evDwell", detail: "evDetail", cart: "evCart", order: "evOrder" }[kind];
+  const logId = store.newId();
+  return store.run(async (tx) => {
+    const ad = await tx.get("ads", adId);
+    if (!ad || ad.status !== "active") return { counted: false };
+    tx.set("ads", adId, { [field]: num(ad[field]) + 1 });
+    tx.set("adEvents", logId, { adId, kind, uid, productId, createdAt: nowMs() });
+    return { counted: true };
+  });
+}
+
+/** 회원 화면에서 보내는 단계 기록 (누름 · 10초 머묾 · 상품 자세히 · 사기). 주문은 서버가 직접 적는다. */
+export async function adEvent(store: Store, actor: Actor, idInput: unknown, kindInput: unknown, productInput?: unknown): Promise<{ counted: boolean }> {
+  const id = str(idInput);
+  const kind = str(kindInput) as AdEventKind;
+  if (!id || !AD_EVENT_KINDS.includes(kind) || kind === "order") return fail("INVALID_INPUT", "기록할 단계를 확인해 주세요.");
+  return logAdEvent(store, id, kind, actor.uid, str(productInput).slice(0, 60));
+}
+
+export interface PublicAd { id: string; title: string; supplierUid: string; supplierName: string; endsAt: number; code: string; signupAmount: number; buyPercent: number; activated: boolean; signupOn: boolean; buyOn: boolean }
 
 /** 회원에게 보이는 진행 중인 광고. 광고비 · 한도 같은 숫자는 내보내지 않는다. */
 export async function listAds(store: Store): Promise<PublicAd[]> {
@@ -1858,7 +1939,7 @@ export async function listAds(store: Store): Promise<PublicAd[]> {
   return ads
     .sort((a, b) => num(b.createdAt) - num(a.createdAt))
     .map((d) => ({
-      id: d.id, title: str(d.title), supplierName: str(d.supplierName), code: str(d.code), signupAmount: num(d.signupAmount), buyPercent: num(d.buyPercent),
+      id: d.id, title: str(d.title), supplierUid: str(d.supplierUid), supplierName: str(d.supplierName), endsAt: num(d.endsAt), code: str(d.code), signupAmount: num(d.signupAmount), buyPercent: num(d.buyPercent),
       activated: d.activated === true, signupOn: s.adSignupTrack && adRemaining(d) > 0, buyOn: s.adBuyTrack && adRemaining(d) > 0,
     }));
 }
@@ -1880,7 +1961,7 @@ export async function adView(store: Store, actor: Actor, idInput: unknown): Prom
   });
 }
 
-/** 제공이 끝난 주문을 그 업체의 광고에 반영: 판매 목표에 쌓고, 구매한 회원의 소개자에게 구매 금액의 몇 % 를 광고비에서 준다. */
+/** 제공이 끝난 주문을 그 업체의 광고에 반영: 판매 목표에 쌓고, 공유 링크를 만든 회원에게 구매 금액의 몇 % 를 광고비에서 준다. */
 async function adAfterSale(store: Store, orderId: string): Promise<void> {
   const peek = await store.run((tx) => tx.get("orders", orderId));
   if (!peek || peek.adCounted === true) return;
@@ -1892,8 +1973,8 @@ async function adAfterSale(store: Store, orderId: string): Promise<void> {
     const ad = await tx.get("ads", ad0.id);
     if (!o || o.adCounted === true || !ad || ad.status !== "active") return;
     const s = readSettings(await tx.get("settings", "system"));
-    const buyer = await tx.get("users", str(o.buyerUid));
-    const introUid = str(buyer?.referredBy);
+    // 길 ②: 상품 공유 링크를 만든 회원 (6차 조정 — 산 회원의 소개자가 아니다)
+    const introUid = str(o.sharerUid);
     const intro = introUid && introUid !== str(o.supplierUid) ? await tx.get("users", introUid) : null;
     const total = num(o.total);
     const sales = num(ad.sales) + total;
@@ -1908,7 +1989,7 @@ async function adAfterSale(store: Store, orderId: string): Promise<void> {
       tx.set("users", intro.id, adGain(intro, reward));
       tx.set("transactions", txId, {
         consumerId: intro.id, type: "ad_reward", amount: reward, totalAccumulation: reward, totalDelta: reward,
-        storeName: `${str(ad.title)} 광고 · 소개한 회원의 구매`, adId: ad.id, orderId, createdAt: now,
+        storeName: `${str(ad.title)} 광고 · 공유 링크로 일어난 구매`, adId: ad.id, orderId, createdAt: now,
       });
     }
   });
@@ -1917,7 +1998,7 @@ async function adAfterSale(store: Store, orderId: string): Promise<void> {
 // ───────────────────────── 한 군데로 들어오는 문 ─────────────────────────
 
 export const OPS = [
-  "me", "registerReferral", "requestPayment", "cancelPayment", "listAds", "adView", "settleDeposit", "refundUnused", "leave", "requestAdCash", "listProducts", "buy", "myOrders", "myTransactions", "myFees", "ecosystem",
+  "me", "registerReferral", "requestPayment", "cancelPayment", "listAds", "adView", "adEvent", "settleDeposit", "refundUnused", "leave", "requestAdCash", "listProducts", "buy", "myOrders", "myTransactions", "myFees", "ecosystem",
   "supplierHome", "saveProduct", "resolveOrder",
   "adminHome", "setSetting", "setPartner", "setSupplier", "setSupplyPrice", "markRefundPaid", "setAdCash", "setHold", "askPayment", "markInquiryDone", "confirmPayment", "setConfig", "paySupplier", "createAd", "endAd",
 ] as const;
@@ -1925,16 +2006,17 @@ export type Op = (typeof OPS)[number];
 
 export async function dispatch(store: Store, actor: Actor, op: string, a: Record<string, unknown>): Promise<unknown> {
   switch (op as Op) {
-    case "me": return me(store, actor);
+    case "me": await sweepAds(store); return me(store, actor);
     case "registerReferral": return registerReferral(store, actor, a.code);
     case "requestPayment": return requestPayment(store, actor, a.method, a.contact);
     case "cancelPayment": return cancelPayment(store, actor);
-    case "confirmPayment": return confirmPayment(store, actor, a.id);
+    case "confirmPayment": return confirmPayment(store, actor, a.id, a.payerName);
     case "setConfig": return setConfig(store, actor, a.patch);
     case "paySupplier": return paySupplier(store, actor, a.supplierUid, a.amount, a.note);
     case "createAd": return createAd(store, actor, a as AdInput);
     case "endAd": return endAd(store, actor, a.id);
-    case "listAds": return listAds(store);
+    case "listAds": await sweepAds(store); return listAds(store);
+    case "adEvent": return adEvent(store, actor, a.id, a.kind, a.productId);
     case "adView": return adView(store, actor, a.id);
     case "settleDeposit": return settleDeposit(store, actor, a.choice, a.account, a.payout);
     case "refundUnused": return refundUnused(store, actor, a.confirm, a.account, a.payout);
@@ -1945,15 +2027,15 @@ export async function dispatch(store: Store, actor: Actor, op: string, a: Record
     case "setAdCash": return setAdCash(store, actor, a.on, a.offAt);
     case "setHold": return setHold(store, actor, a.email, a.on, a.reason);
     case "listProducts": return listProducts(store);
-    case "buy": return buy(store, actor, a.productId, a.qty);
+    case "buy": return buy(store, actor, a.productId, a.qty, a.sharer);
     case "myOrders": return myOrders(store, actor);
     case "myTransactions": return myTransactions(store, actor);
     case "myFees": return myFees(store, actor);
     case "ecosystem": return ecosystem(store);
-    case "supplierHome": return supplierHome(store, actor);
+    case "supplierHome": await sweepAds(store); return supplierHome(store, actor);
     case "saveProduct": return saveProduct(store, actor, a as ProductInput);
     case "resolveOrder": return resolveOrder(store, actor, a.orderId, a.result);
-    case "adminHome": return adminHome(store, actor);
+    case "adminHome": await sweepAds(store); return adminHome(store, actor);
     case "setSetting": return setSetting(store, actor, a.key, a.value);
     case "setPartner": return setPartner(store, actor, a.email, a.on);
     case "setSupplier": return setSupplier(store, actor, a.email, a.name, a.on);

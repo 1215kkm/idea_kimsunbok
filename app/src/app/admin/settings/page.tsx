@@ -150,7 +150,7 @@ export default function AdminSettingsPage() {
               </div>
               <p className="ad-muted" style={{ marginTop: 0 }}>길 ① 광고 코드로 새로 가입한 회원에게 가입 포인트 (광고가 노출 · 판매 목표를 채운 뒤에 쓸 수 있음)</p>
               {two(home.settings.adSignupTrack, "켜기", "끄기", () => cfg("ad1", { adSignupTrack: true }, "길 ①을 켰습니다."), () => cfg("ad1", { adSignupTrack: false }, "길 ①을 껐습니다. 광고 코드로 가입해도 가입 포인트가 생기지 않습니다."))}
-              <p className="ad-muted" style={{ marginBottom: 0 }}>길 ② 소개한 회원이 그 업체 상품을 사게 한 회원에게 구매 금액의 몇 %</p>
+              <p className="ad-muted" style={{ marginBottom: 0 }}>길 ② 상품 공유 링크를 만든 회원에게, 그 링크로 들어온 구매 금액의 몇 %</p>
               {two(home.settings.adBuyTrack, "켜기", "끄기", () => cfg("ad2", { adBuyTrack: true }, "길 ②를 켰습니다."), () => cfg("ad2", { adBuyTrack: false }, "길 ②를 껐습니다."))}
             </div>
 

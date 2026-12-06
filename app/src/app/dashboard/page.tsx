@@ -47,7 +47,7 @@ export default function DashboardPage() {
     setMsg(null);
     try {
       const r = await market<{ partnerName: string }>(user, "registerReferral", { code });
-      setMsg({ tone: "ok", text: `${r.partnerName}님의 추천으로 등록했습니다. 이제 120 장보기를 시작할 수 있습니다.` });
+      setMsg({ tone: "ok", text: `${r.partnerName} 코드를 등록했습니다.` });
       setCode("");
       try { localStorage.removeItem("daland-referral-code"); } catch { /* 무시 */ }
       await reload();
@@ -85,7 +85,7 @@ export default function DashboardPage() {
       )}
       {me.adPending > 0 && (
         <Notice tone="info">
-          「{me.adName}」 광고 코드로 받은 가입 포인트 {won(me.adPending)}가 잠겨 있습니다. 이 광고가 노출 · 판매 목표를 채우면 쓸 수 있습니다.
+          「{me.adName}」 광고 코드로 받은 가입 포인트 {won(me.adPending)}가 잠겨 있습니다. 이 광고가 노출 · 판매 목표를 채우거나, 계약에 따라 광고 기간이 끝나면 쓸 수 있습니다.
         </Notice>
       )}
       {me.hold && !me.left && <Notice tone="warn">상담 대기 중입니다. 상담원이 확인하고 연락드린 뒤에 결제와 구매를 다시 할 수 있습니다.</Notice>}
@@ -98,15 +98,20 @@ export default function DashboardPage() {
       {eco && <Card><EcoSummary eco={eco} /></Card>}
 
       {/* 추천 코드 */}
-      {me.needsReferral && (
+      {(me.needsReferral || (!me.left && ((me.depositTotal === 0 && !me.hasPartnerCode) || me.canAdCode))) && (
         <Card>
-          <SectionTitle>추천 코드를 먼저 넣어 주세요</SectionTitle>
-          <Help className="mb-3">지금은 비즈니스 파트너에게 추천받은 분만 120 장보기를 시작할 수 있습니다. 파트너에게 받은 코드를 넣으면 종목 한도 없이 쓰는 초기 가입자로 등록됩니다.</Help>
+          <SectionTitle>{me.needsReferral ? "추천 코드를 먼저 넣어 주세요" : me.hasPartnerCode ? "광고 코드가 있으면 넣어 주세요" : !me.canAdCode ? "소개자의 추천 코드가 있으면 넣어 주세요" : "추천 코드 · 광고 코드"}</SectionTitle>
+          <Help className="mb-3">
+            {me.needsReferral
+              ? "지금은 추천 코드나 광고 코드를 넣은 분만 120 장보기를 시작할 수 있습니다. 코드를 넣으면 종목 한도 없이 쓰는 초기 가입자로 등록됩니다."
+              : "소개자의 추천 코드와 계약 업체의 광고 코드를 한 번씩, 둘 다 넣을 수 있습니다. 넣지 않아도 됩니다. 광고 코드는 가입한 날부터 7일 안에만 넣을 수 있습니다."}
+            {me.hasPartnerCode ? " 추천 코드는 등록했습니다." : ""}{me.hasAdCode ? " 광고 코드는 등록했습니다." : ""}
+          </Help>
           <div className="flex gap-2">
             <input
               value={code}
               onChange={(e) => setCode(e.target.value.toUpperCase())}
-              placeholder="추천 코드"
+              placeholder={me.hasPartnerCode ? "광고 코드" : !me.canAdCode ? "추천 코드" : "추천 코드 또는 광고 코드"}
               aria-label="추천 코드"
               className={inputCls}
               maxLength={12}

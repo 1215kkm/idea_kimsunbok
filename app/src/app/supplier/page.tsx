@@ -138,6 +138,7 @@ export default function SupplierPage() {
                     <b>{a.title}</b> · 광고 코드 <b>{a.code}</b> · {a.status === "ended" ? "끝남" : a.activated ? "목표 달성" : "진행 중"}
                     <div>광고비 {a.budget.toLocaleString()}원 (적립금에서 뺌) · 회원 몫 {a.sharePercent}% = {won(a.pool)} · 남은 한도 {won(a.remaining)}</div>
                     <div>노출 {a.exposures.toLocaleString()} / {a.exposureTarget.toLocaleString()}회 · 판매 {a.sales.toLocaleString()} / {a.salesTarget.toLocaleString()}원</div>
+                    <div>누름 {a.events.click.toLocaleString()} · 머묾 {a.events.dwell.toLocaleString()} · 자세히 {a.events.detail.toLocaleString()} · 담기 {a.events.cart.toLocaleString()} · 주문 {a.events.order.toLocaleString()}</div>
                     {a.status === "ended" && <div>돌려받은 광고비 {won(a.refunded)}</div>}
                   </li>
                 ))}

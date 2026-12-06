@@ -250,5 +250,9 @@ export const rejoinAt = (leftAt: number): number => leftAt + REJOIN_WAIT_DAYS * 
 
 /** 계약 업체 광고 (5차 조정): 업체가 금액을 정하되 최소 10만원. 광고비는 업체 적립금에서 뺀다. */
 export const AD_MIN_BUDGET = 100_000;
+/** 광고 코드는 가입한 날부터 이 날수 안에만 넣을 수 있다 (7차 조정) */
+export const AD_CODE_DAYS = 7;
+/** 상품 공유 링크로 들어온 기록이 살아 있는 날수 */
+export const SHARE_LINK_DAYS = 7;
 /** 광고비 가운데 회원에게 가는 몫의 처음 값 (%). 처음에는 전액, 정식 오픈하면 80, 그 뒤 건마다 계약으로. */
 export const AD_DEFAULT_SHARE_PERCENT = 100;

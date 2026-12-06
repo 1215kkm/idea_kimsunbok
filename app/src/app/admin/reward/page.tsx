@@ -11,7 +11,7 @@ import Legacy from "./Legacy";
 export default function AdminReferralPage() {
   const { home, load, run, busy, messages } = useAdminHome();
   const [tab, setTab] = useState<"fees" | "ads" | "old">("fees");
-  const [f, setF] = useState({ supplierUid: "", title: "", budget: "", sharePercent: "", signupAmount: "", buyPercent: "", exposureTarget: "", salesTarget: "" });
+  const [f, setF] = useState({ supplierUid: "", title: "", budget: "", sharePercent: "", signupAmount: "", buyPercent: "", exposureTarget: "", salesTarget: "", periodDays: "", payOnEnd: true });
   const ads = home?.ads ?? [];
   const n = (v: string) => (v.trim() === "" ? 0 : Number(v.replace(/[^0-9.]/g, "")));
   const fees = home?.fees ?? [];
@@ -61,17 +61,17 @@ export default function AdminReferralPage() {
             <>
               <p className="ad-muted" style={{ marginTop: 0 }}>
                 업체가 건 광고비(최소 {fmt(AD_MIN_BUDGET)}원)를 업체 적립금에서 빼고, 그 가운데 회원 몫만큼만 회원에게 나갑니다.
-                길 ① 광고 코드로 가입한 회원 — 노출 · 판매 목표를 채운 뒤에 풀림. 길 ② 소개한 회원이 그 업체 상품을 사게 한 회원 — 구매가 끝나면 바로.
-                광고비가 남아 있는 동안에는 소개 감사 포인트도 광고비에서 줍니다. 두 길의 스위치와 회원 몫의 처음 값({home.settings.adDefaultShare}%)은 설정 메뉴에 있습니다.
+                길 ① 광고 코드로 가입한 회원 — 노출 · 판매 목표를 채운 뒤에 풀림. 길 ② 상품 공유 링크를 만든 회원 — 받은 사람이 그 링크로 들어와 사고 제공이 끝나면 바로.
+                소개 감사 포인트는 결제한 회원이 그 광고의 코드로 가입했을 때만 그 광고비에서 줍니다. 두 길의 스위치와 회원 몫의 처음 값({home.settings.adDefaultShare}%)은 설정 메뉴에 있습니다.
               </p>
               <div className="ad-tbl-wrap">
                 <table className="ad-tbl">
-                  <thead><tr><th>광고</th><th>광고비 · 회원 몫</th><th>준 것 / 잠긴 것 / 남은 한도</th><th>길 ① 가입</th><th>길 ② 구매 소개</th><th>노출</th><th>판매</th><th>상태</th></tr></thead>
+                  <thead><tr><th>광고</th><th>광고비 · 회원 몫</th><th>준 것 / 잠긴 것 / 남은 한도</th><th>길 ① 가입</th><th>길 ② 공유 링크 구매</th><th>노출</th><th>판매</th><th>상태</th></tr></thead>
                   <tbody>
                     {ads.length === 0 && <tr><td colSpan={8} className="ad-muted">건 광고가 없습니다. 아래에서 등록합니다.</td></tr>}
                     {ads.map((a) => (
                       <tr key={a.id}>
-                        <td>{a.title}<div className="ad-muted">{a.supplierName} · 코드 {a.code}</div></td>
+                        <td>{a.title}<div className="ad-muted">{a.supplierName} · 코드 {a.code}</div><div className="ad-muted">{a.endsAt ? `${day(a.endsAt)}까지` : "기간 없음"} · 끝날 때 잠긴 가입 포인트 {a.payOnEnd ? "그대로 줌" : "목표를 채웠을 때만"}</div></td>
                         <td className="ad-num">{fmt(a.budget)} 원<div className="ad-muted">{a.sharePercent}% = {fmt(a.pool)} P</div></td>
                         <td className="ad-num">{fmt(a.paid)} / {fmt(a.pending)} / {fmt(a.remaining)} P<div className="ad-muted">그중 소개 감사 {fmt(a.feePaid)} P</div></td>
                         <td className="ad-num">{fmt(a.signupAmount)} P<div className="ad-muted">{a.signups}명</div></td>
@@ -97,6 +97,25 @@ export default function AdminReferralPage() {
                 </table>
               </div>
 
+              <h3 style={{ margin: "var(--ad-sp-lg) 0 var(--ad-sp-sm)", fontSize: "var(--ad-font-lg)" }}>단계별 기록</h3>
+              <p className="ad-muted" style={{ marginTop: 0 }}>노출 = 쇼핑 화면에 광고가 보임(회원당 하루 1번) · 누름 = 「이 업체 상품 보기」 · 머묾 = 광고가 보인 채 10초 · 자세히 = 그 업체 상품의 「자세히」를 엶 · 담기 = 「장바구니에 담기」 · 주문 = 결제까지 끝남. 노출 말고는 누를 때마다 셉니다.</p>
+              <div className="ad-tbl-wrap">
+                <table className="ad-tbl">
+                  <thead><tr><th>광고</th><th>노출</th><th>누름</th><th>머묾</th><th>자세히</th><th>담기</th><th>주문</th><th>노출 대비 주문</th></tr></thead>
+                  <tbody>
+                    {ads.length === 0 && <tr><td colSpan={8} className="ad-muted">건 광고가 없습니다.</td></tr>}
+                    {ads.map((a) => (
+                      <tr key={a.id}>
+                        <td>{a.title}</td>
+                        <td className="ad-num">{fmt(a.events.view)}</td><td className="ad-num">{fmt(a.events.click)}</td><td className="ad-num">{fmt(a.events.dwell)}</td>
+                        <td className="ad-num">{fmt(a.events.detail)}</td><td className="ad-num">{fmt(a.events.cart)}</td><td className="ad-num">{fmt(a.events.order)}</td>
+                        <td className="ad-num">{a.events.view ? `${((a.events.order / a.events.view) * 100).toFixed(1)}%` : "—"}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+
               <h3 style={{ margin: "var(--ad-sp-lg) 0 var(--ad-sp-sm)", fontSize: "var(--ad-font-lg)" }}>광고 등록</h3>
               <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))", gap: 10 }}>
                 <div className="ad-field">
@@ -113,12 +132,18 @@ export default function AdminReferralPage() {
                 <div className="ad-field"><label htmlFor="ad-buy">길 ② 구매 금액의 몇 % (0~50)</label><input id="ad-buy" className="ad-input" inputMode="decimal" value={f.buyPercent} onChange={(e) => setF({ ...f, buyPercent: e.target.value })} placeholder="10" /></div>
                 <div className="ad-field"><label htmlFor="ad-exp">노출 목표 (회)</label><input id="ad-exp" className="ad-input" inputMode="numeric" value={f.exposureTarget} onChange={(e) => setF({ ...f, exposureTarget: e.target.value })} placeholder="100" /></div>
                 <div className="ad-field"><label htmlFor="ad-sales">최소 판매 목표 (원)</label><input id="ad-sales" className="ad-input" inputMode="numeric" value={f.salesTarget} onChange={(e) => setF({ ...f, salesTarget: e.target.value })} placeholder="1000000" /></div>
+                <div className="ad-field"><label htmlFor="ad-days">광고 기간 (일, 비우면 기간 없음)</label><input id="ad-days" className="ad-input" inputMode="numeric" value={f.periodDays} onChange={(e) => setF({ ...f, periodDays: e.target.value })} placeholder="30" /></div>
+              </div>
+              <p className="ad-muted" style={{ marginBottom: 4 }}>광고가 끝날 때 잠겨 있는 가입 포인트 (계약마다 고릅니다)</p>
+              <div className="ad-toggle-grid">
+                <button type="button" aria-pressed={f.payOnEnd} className={`ad-toggle ${f.payOnEnd ? "on-success" : ""}`.trim()} onClick={() => setF({ ...f, payOnEnd: true })}>목표와 상관없이 그대로 줌{f.payOnEnd ? " (고름)" : ""}</button>
+                <button type="button" aria-pressed={!f.payOnEnd} className={`ad-toggle ${!f.payOnEnd ? "on-warning" : ""}`.trim()} onClick={() => setF({ ...f, payOnEnd: false })}>목표를 채웠을 때만 줌{!f.payOnEnd ? " (고름)" : ""}</button>
               </div>
               <button type="button" className="ad-btn ad-btn-primary" style={{ marginTop: 10 }} disabled={!!busy || !f.supplierUid || f.title.trim().length < 2 || n(f.budget) < AD_MIN_BUDGET}
                 onClick={() => run("ad-new", "createAd", {
                   supplierUid: f.supplierUid, title: f.title, budget: n(f.budget), ...(f.sharePercent.trim() ? { sharePercent: n(f.sharePercent) } : {}),
-                  signupAmount: n(f.signupAmount), buyPercent: n(f.buyPercent), exposureTarget: n(f.exposureTarget), salesTarget: n(f.salesTarget),
-                }, `${f.title} 광고를 등록했습니다. 광고비 ${fmt(n(f.budget))}원을 업체 적립금에서 뺐습니다.`).then(() => setF({ supplierUid: "", title: "", budget: "", sharePercent: "", signupAmount: "", buyPercent: "", exposureTarget: "", salesTarget: "" }))}>
+                  signupAmount: n(f.signupAmount), buyPercent: n(f.buyPercent), exposureTarget: n(f.exposureTarget), salesTarget: n(f.salesTarget), periodDays: n(f.periodDays), payOnEnd: f.payOnEnd,
+                }, `${f.title} 광고를 등록했습니다. 광고비 ${fmt(n(f.budget))}원을 업체 적립금에서 뺐습니다.`).then(() => setF({ supplierUid: "", title: "", budget: "", sharePercent: "", signupAmount: "", buyPercent: "", exposureTarget: "", salesTarget: "", periodDays: "", payOnEnd: true }))}>
                 {busy === "ad-new" ? "등록하는 중…" : "광고 등록 (광고비를 업체 적립금에서 뺌)"}
               </button>
             </>

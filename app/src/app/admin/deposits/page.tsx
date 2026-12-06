@@ -14,6 +14,8 @@ export default function AdminPaymentsPage() {
   const { home, load, run, busy, messages } = useAdminHome();
   const [tab, setTab] = useState<"wait" | "pay" | "ask">("wait");
   const waits = home?.payRequests ?? [];
+  const [askId, setAskId] = useState<string | null>(null);
+  const [payer, setPayer] = useState("");
   const pays = home?.payments ?? [];
   const asks = home?.inquiries ?? [];
   const open = asks.filter((a) => a.status === "open").length;
@@ -50,10 +52,27 @@ export default function AdminPaymentsPage() {
                       <td>{w.contact}</td>
                       <td className="ad-num">1,000,000 원</td>
                       <td>
-                        <button type="button" className="ad-btn ad-btn-primary ad-btn-sm" disabled={!!busy}
-                          onClick={() => run(`pay-${w.id}`, "confirmPayment", { id: w.id }, `${w.userName}님의 입금을 확인했습니다. 120 장보기가 시작됐습니다.`)}>
-                          입금 확인
-                        </button>
+                        {askId === w.id ? (
+                          <div style={{ minWidth: 200 }}>
+                            <div><b>입금 확인하시겠습니까?</b></div>
+                            <div className="ad-muted">확인하면 이 회원에게 120만P가 생깁니다.</div>
+                            <div className="ad-field" style={{ marginTop: 6 }}>
+                              <label htmlFor={`payer-${w.id}`}>입금자 이름</label>
+                              <input id={`payer-${w.id}`} className="ad-input" maxLength={30} value={payer} onChange={(e) => setPayer(e.target.value)} placeholder="통장에 찍힌 이름" />
+                            </div>
+                            <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                              <button type="button" className="ad-btn ad-btn-primary ad-btn-sm" disabled={!!busy || payer.trim().length < 2}
+                                onClick={() => run(`pay-${w.id}`, "confirmPayment", { id: w.id, payerName: payer }, `${w.userName}님의 입금(입금자 ${payer.trim()})을 확인했습니다. 120 장보기가 시작됐습니다.`).then(() => { setAskId(null); setPayer(""); })}>
+                                확인했습니다 · 시작
+                              </button>
+                              <button type="button" className="ad-btn ad-btn-outline ad-btn-sm" disabled={!!busy} onClick={() => { setAskId(null); setPayer(""); }}>취소</button>
+                            </div>
+                          </div>
+                        ) : (
+                          <button type="button" className="ad-btn ad-btn-primary ad-btn-sm" disabled={!!busy} onClick={() => { setAskId(w.id); setPayer(""); }}>
+                            입금 확인
+                          </button>
+                        )}
                       </td>
                     </tr>
                   ))}
@@ -63,7 +82,7 @@ export default function AdminPaymentsPage() {
           ) : tab === "pay" ? (
             <div className="ad-tbl-wrap">
               <table className="ad-tbl">
-                <thead><tr><th>날짜</th><th>회원</th><th>결제 길</th><th>금액</th><th>그 회차의 지금 상태</th></tr></thead>
+                <thead><tr><th>날짜</th><th>회원</th><th>결제 길</th><th>입금자</th><th>금액</th><th>그 회차의 지금 상태</th></tr></thead>
                 <tbody>
                   {pays.length === 0 && <tr><td colSpan={5} className="ad-muted">결제가 없습니다.</td></tr>}
                   {pays.map((p) => (
@@ -71,6 +90,7 @@ export default function AdminPaymentsPage() {
                       <td className="ad-num">{day(p.createdAt)}</td>
                       <td>{p.name}<div className="ad-muted">{p.email}</div></td>
                       <td>{WAY[p.payMethod]}</td>
+                      <td>{p.payerName || "—"}</td>
                       <td className="ad-num">{fmt(p.amount)} 원</td>
                       <td>{STATE[p.state]}</td>
                     </tr>
