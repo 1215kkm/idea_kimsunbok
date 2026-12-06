@@ -1,275 +1,247 @@
 "use client";
 
-import { useAuth } from "@/contexts/AuthContext";
-import { useRouter } from "next/navigation";
-import { useEffect, useState, useCallback } from "react";
-import { doc, getDoc } from "firebase/firestore";
-import { db, isConfigured } from "@/lib/firebase";
-import { apiPost, ApiClientError } from "@/lib/api-client";
-import { getBalance as getDemoBalance, saveDeposit as saveDemoDeposit } from "@/lib/demo-store";
-import Navbar from "@/components/Navbar";
 import Link from "next/link";
+import { useState } from "react";
+import { market, marketErrorMessage, won } from "@/lib/market-client";
+import { ACCOUNT_UNIT, CASHBACK_WAIT_BUSINESS_DAYS, DEPOSIT_POINTS } from "@/lib/business-model";
+import type { ActivateResult } from "@/lib/market-core";
+import AccountSteps, { accountStep } from "@/components/AccountSteps";
+import { Card, Help, Loading, Notice, PageShell, SectionTitle, btnLine, btnPrimary, inputCls, useMe } from "@/components/Ui";
 
-// 의뢰자 확정: 1만 / 5만 / 10만 / 100만 / 1000만 / 1억 / 100억 / 수기(직접입력)
-const PRESETS = [10_000, 50_000, 100_000, 1_000_000, 10_000_000, 100_000_000, 10_000_000_000];
+const day = (t: number) => new Date(t).toLocaleDateString("ko-KR", { year: "numeric", month: "long", day: "numeric" });
+const pickCls = "min-h-11 rounded-xl border px-2 text-sm font-bold active:scale-95";
+const picked = { background: "var(--primary)", borderColor: "var(--primary)", color: "#fff" };
+const unpicked = { borderColor: "var(--input-border)" };
 
-function presetLabel(p: number): string {
-  if (p >= 100_000_000) return `${p / 100_000_000}억`;
-  if (p >= 10_000_000) return `${p / 10_000_000}천만`;
-  if (p >= 1_000_000) return `${p / 1_000_000}백만`;
-  return `${(p / 10_000).toLocaleString()}만`;
+/** 돈을 받는 길 고르기: 카드로 결제했으면 카드 취소 또는 계좌, 아니면 계좌만 */
+function Payout({ card, payout, setPayout, account, setAccount, id }: {
+  card: boolean; payout: "card" | "account"; setPayout: (v: "card" | "account") => void; account: string; setAccount: (v: string) => void; id: string;
+}) {
+  return (
+    <>
+      {card && (
+        <div className="mt-3 grid grid-cols-2 gap-2">
+          <button type="button" aria-pressed={payout === "card"} onClick={() => setPayout("card")} className={pickCls} style={payout === "card" ? picked : unpicked}>결제한 카드로</button>
+          <button type="button" aria-pressed={payout === "account"} onClick={() => setPayout("account")} className={pickCls} style={payout === "account" ? picked : unpicked}>계좌로</button>
+        </div>
+      )}
+      {(!card || payout === "account") && (
+        <>
+          <label className="mt-3 block text-xs font-bold" htmlFor={id} style={{ color: "var(--text-muted)" }}>은행 · 계좌번호 · 예금주</label>
+          <input id={id} value={account} onChange={(e) => setAccount(e.target.value)} className={`${inputCls} mt-1`} maxLength={80} placeholder="예) 국민 123-45-678901 홍길동" />
+        </>
+      )}
+    </>
+  );
 }
 
-export default function DepositPage() {
-  const { user, loading } = useAuth();
-  const router = useRouter();
-  const [balance, setBalance] = useState(0);
-  const [amount, setAmount] = useState("");
-  const [processing, setProcessing] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [success, setSuccess] = useState<{ amount: number; newBalance: number } | null>(null);
+export default function ActivatePage() {
+  const { user, me, reload, error } = useMe();
+  const [busy, setBusy] = useState("");
+  const [ok, setOk] = useState("");
+  const [fail, setFail] = useState("");
+  const [account, setAccount] = useState("");
+  const [askRefund, setAskRefund] = useState(false);
+  const [askUnused, setAskUnused] = useState(false);
+  const [pay, setPay] = useState<"card" | "transfer">("card");
+  const [payout, setPayout] = useState<"card" | "account">("card");
 
-  useEffect(() => {
-    if (!loading && !user) router.push("/");
-  }, [user, loading, router]);
+  if (!user || !me) return <PageShell title="120 장보기">{error ? <Notice tone="error">{error}</Notice> : <Loading />}</PageShell>;
 
-  const refreshBalance = useCallback(async () => {
-    if (!user) return;
-    // 데모 모드: localStorage 잔액 (사이드바 MY BALANCE와 동일 소스)
-    if (!isConfigured || !db) {
-      setBalance(getDemoBalance(user));
-      return;
-    }
+  const step = accountStep(me);
+  const paidByCard = me.payMethod === "card";
+  const way = paidByCard ? payout : "account";
+  const wayReady = way === "card" || account.trim().length >= 8;
+
+  const run = async (key: string, fn: () => Promise<string>) => {
+    if (busy) return;
+    setBusy(key);
+    setOk("");
+    setFail("");
     try {
-      const snap = await getDoc(doc(db, "users", user.uid));
-      if (snap.exists()) setBalance(snap.data().totalPoints || 0);
-    } catch {
-      // ignore
-    }
-  }, [user]);
-
-  useEffect(() => {
-    refreshBalance();
-  }, [refreshBalance]);
-
-  const handleDeposit = async () => {
-    const amt = parseInt(amount);
-    if (!amt || amt < 1000) {
-      setError("최소 입금 금액은 1,000P 입니다.");
-      return;
-    }
-    setProcessing(true);
-    setError(null);
-    // 데모 모드: 서버 없이 localStorage 잔액·입금 누적에 반영 (리워드광고 자격 게이트가 같은 값을 본다)
-    if (!isConfigured || !db) {
-      const r = user ? saveDemoDeposit(user, amt) : null;
-      if (!r) {
-        setError("데모 저장에 실패했습니다. 브라우저 저장소를 확인해 주세요.");
-      } else {
-        setBalance(r.newBalance);
-        setSuccess({ amount: amt, newBalance: r.newBalance });
-        setAmount("");
-      }
-      setProcessing(false);
-      return;
-    }
-    try {
-      const r = await apiPost<{ amount: number; newBalance: number }>("/api/deposit", {
-        amount: amt,
-        method: "beta_virtual",
-      });
-      setBalance(r.newBalance);
-      setSuccess({ amount: r.amount, newBalance: r.newBalance });
-      setAmount("");
+      setOk(await fn());
+      await reload();
     } catch (err) {
-      if (err instanceof ApiClientError) {
-        setError(err.message || "입금 처리에 실패했습니다.");
-      } else {
-        setError("네트워크 오류입니다.");
-      }
+      setFail(marketErrorMessage(err));
     } finally {
-      setProcessing(false);
+      setBusy("");
     }
   };
 
-  if (loading || !user) {
-    return <div className="flex min-h-screen items-center justify-center dark-text-muted">로딩 중...</div>;
-  }
+  const activate = () =>
+    run("payment", async () => {
+      const r = await market<ActivateResult>(user, "activate", { method: "payment", pay });
+      return `120 장보기를 시작했습니다. 내 포인트 ${won(r.points + r.deposit)} (지금 쓸 수 있는 ${won(r.points)} + 잠긴 ${won(r.deposit)}).`;
+    });
 
-  return (
-    <div className="min-h-screen pb-20">
-      <div className="dark-header border-b border-[#E8EAF0] bg-white/95 px-5 py-4 pl-16 pr-16 lg:px-6">
-        <div className="flex items-center gap-2">
-          <Link href="/dashboard" className="text-[#6B7394] hover:text-[#1A1F36]">&larr;</Link>
-          <div>
-            <h1 className="text-lg font-bold">입금하기</h1>
-            <p className="text-xs dark-text-muted text-[#6B7394]">다랜드 내 계좌 충전</p>
-          </div>
-        </div>
-      </div>
+  const settle = (choice: "use" | "refund") =>
+    run(choice, async () => {
+      const r = await market<{ amount: number; newBalance: number; hold: boolean }>(user, "settleDeposit", { choice, account, payout: way });
+      setAskRefund(false);
+      setAccount("");
+      return choice === "use"
+        ? `추가 ${won(r.amount)}를 쓸 수 있는 포인트로 옮겼습니다. 지금 잔액은 ${won(r.newBalance)}입니다.`
+        : `캐시백 ${r.amount.toLocaleString()}원을 신청했습니다. 관리자가 확인한 뒤 ${way === "card" ? "결제한 카드로 돌려 드립니다" : "적어 주신 계좌로 보냅니다"}.${r.hold ? " 캐시백을 잇달아 받으셔서 다음 결제 전에 상담원이 연락드립니다." : ""}`;
+    });
 
-      <div className="mx-auto max-w-lg px-5 py-5 lg:max-w-5xl lg:grid lg:grid-cols-[1fr_320px] lg:gap-6 lg:items-start">
-        {/* ===== 메인 컬럼 ===== */}
-        <div>
-        {/* 현재 잔액 — 모바일 전용 (PC는 사이드바 + 우측 패널에 표시) */}
-        <div
-          className="rounded-2xl border border-cyan-500/20 p-5 text-center mb-5 lg:hidden"
-          style={{ background: "linear-gradient(135deg, rgba(6, 182, 212, 0.08), rgba(168, 85, 247, 0.08))" }}
-        >
-          <div className="text-xs text-[#6B7394]">현재 잔액</div>
-          <div className="mt-1 text-[#3B4CCA] text-4xl font-black">{balance.toLocaleString()}P</div>
-          <div className="mt-1 text-xs text-[#6B7394]">= {balance.toLocaleString()}원 (1P = 1원)</div>
-        </div>
+  const refundUnused = () =>
+    run("unused", async () => {
+      const r = await market<{ amount: number; forfeited: number }>(user, "refundUnused", { confirm: true, account, payout: way });
+      setAskUnused(false);
+      setAccount("");
+      return `안 쓴 ${r.amount.toLocaleString()}원 환불을 신청했습니다. 추가 ${won(r.forfeited)}는 사라졌습니다.`;
+    });
 
-        <div className="mb-4 rounded-2xl border border-amber-500/30 bg-amber-500/5 p-4">
-          <div className="flex items-center gap-2 mb-2">
-            <span className="text-base">🧪</span>
-            <span className="text-sm font-bold text-amber-700">베타 가상 입금 모드</span>
-          </div>
-          <div className="text-xs text-[#6B7394] leading-relaxed">
-            현재는 베타 테스트 기간으로, 실제 송금 없이 가상으로 잔액이 충전됩니다.
-            정식 출시 시에는 실제 은행 송금/PG 결제로 전환됩니다.
-          </div>
-        </div>
+  const achievementPct = Math.min(100, Math.round((me.achievementPoints / me.achievementTarget) * 100));
 
-        {success && (
-          <div className="mb-4 rounded-2xl border border-emerald-500/30 bg-emerald-500/5 p-4 text-center">
-            <div className="text-2xl mb-1">✅</div>
-            <div className="text-sm font-bold text-emerald-700">
-              {success.amount.toLocaleString()}P 입금 완료
-            </div>
-            <div className="text-xs text-[#6B7394] mt-1">
-              현재 잔액: {success.newBalance.toLocaleString()}P
-            </div>
-          </div>
-        )}
-
-        {error && (
-          <div className="mb-4 rounded-xl border border-[#EF4444]/30 bg-[#EF4444]/5 px-4 py-3 text-xs text-[#EF4444]">
-            {error}
-          </div>
-        )}
-
-        {/* 회원 등급별 입금 안내 (의뢰자 시안) */}
-        <div className="mb-4 flex flex-col gap-2 sm:flex-row">
-          <div className="flex-1 rounded-xl border border-[#E8EAF0] bg-white px-3 py-2 text-xs text-[#6B7394]">
-            👤 <strong className="text-[#1A1F36]">일반회원</strong> · 1회 최대 1억원 권장
-          </div>
-          <div className="flex-1 rounded-xl border border-[#E8EAF0] bg-white px-3 py-2 text-xs text-[#6B7394]">
-            🏢 <strong className="text-[#1A1F36]">기업회원</strong> 대량입금은 고객센터 문의
-          </div>
-        </div>
-
-        <div className="space-y-3">
-          <label className="text-xs text-[#6B7394] block">입금 금액 (P · 1P = 1원)</label>
-          <input
-            type="text"
-            inputMode="numeric"
-            placeholder="입금할 금액 입력"
-            value={amount ? parseInt(amount).toLocaleString() : ""}
-            onChange={(e) => {
-              const digits = e.target.value.replace(/[^0-9]/g, "");
-              setAmount(digits);
-            }}
-            className="dark-input w-full rounded-xl border border-[#E8EAF0] bg-white px-4 py-3 text-center text-2xl font-black placeholder-zinc-600 outline-none focus:border-[#3B4CCA]/50"
-          />
-
-          <div className="grid grid-cols-4 gap-2">
-            {PRESETS.map((p) => (
-              <button
-                key={p}
-                onClick={() => setAmount(String(p))}
-                className="rounded-lg border border-[#E8EAF0] bg-purple-900/10 py-2 text-xs font-bold text-[#3B4CCA] hover:bg-[#3B4CCA]/8"
-              >
-                {presetLabel(p)}
-              </button>
-            ))}
-            <button
-              onClick={() => {
-                setAmount("");
-                document.querySelector<HTMLInputElement>('input[inputMode="numeric"]')?.focus();
-              }}
-              className="rounded-lg border border-dashed border-[#3B4CCA]/40 py-2 text-xs font-bold text-[#6B7394] hover:bg-[#3B4CCA]/8"
-            >
-              ✏️ 수기
+  /* 결제하고 안 쓴 금액 돌려받기 — 3단계에서만 보인다 */
+  const unusedCard = me.unusedRefundable > 0 && (
+    <Card>
+      <SectionTitle>안 쓴 금액 돌려받기</SectionTitle>
+      <Help>
+        지금 돌려받을 수 있는 금액은 <b>{me.unusedRefundable.toLocaleString()}원</b>입니다 (결제 {ACCOUNT_UNIT.toLocaleString()}원 − 쓴 {won(Math.min(me.cycleSpent, me.cycleTarget))}).
+        돌려받으면 추가 {won(me.depositPoints)}는 사라집니다.
+      </Help>
+      {askUnused ? (
+        <div className="mt-3 rounded-xl border p-3" style={{ borderColor: "var(--danger)" }}>
+          <div className="text-sm font-bold">약관에 따라 추가 {won(me.depositPoints)}가 사라집니다. 그래도 돌려받으시겠습니까?</div>
+          <Payout card={paidByCard} payout={payout} setPayout={setPayout} account={account} setAccount={setAccount} id="unused-account" />
+          <div className="mt-3 grid grid-cols-2 gap-2">
+            <button type="button" onClick={() => setAskUnused(false)} disabled={!!busy} className={`${btnPrimary} w-full`}>계속 쓰기</button>
+            <button type="button" onClick={refundUnused} disabled={!!busy || !wayReady} className={`${btnLine} w-full`} style={{ borderColor: "var(--danger)", color: "var(--danger)" }}>
+              {busy === "unused" ? "신청하는 중…" : `${me.unusedRefundable.toLocaleString()}원 돌려받기`}
             </button>
           </div>
+        </div>
+      ) : (
+        <button type="button" onClick={() => { setAskUnused(true); setAccount(""); }} disabled={!!busy} className={`${btnLine} mt-3 w-full`} style={{ borderColor: "var(--input-border)" }}>
+          안 쓴 금액 돌려받기
+        </button>
+      )}
+    </Card>
+  );
 
-          <button
-            onClick={handleDeposit}
-            disabled={processing || !amount}
-            className="w-full rounded-2xl bg-gradient-to-r from-cyan-600 to-purple-600 py-4 text-base font-bold text-white shadow-lg shadow-[#3B4CCA]/15 transition-transform hover:scale-[1.02] active:scale-95 disabled:opacity-50"
-          >
-            {processing ? "입금 처리 중..." : "입금하기"}
+  return (
+    <PageShell title="120 장보기" sub="100만원으로 120만원어치 · 결제 → 100만P 쓰기 → 추가 20만P 받기">
+      {ok && <Notice tone="ok">{ok} {me.balance > 0 && <Link href="/stores" className="underline">상품 보러 가기</Link>}</Notice>}
+      {fail && <Notice tone="error">{fail}</Notice>}
+      {me.hold && <Notice tone="warn">상담 대기 중입니다. 상담원이 확인하고 연락드린 뒤에 결제와 구매를 다시 할 수 있습니다.</Notice>}
+
+      <Card>
+        <SectionTitle>지금 단계</SectionTitle>
+        <AccountSteps me={me} />
+      </Card>
+
+      {/* 2단계: 결제 */}
+      {step === 2 && (
+        <Card>
+          <SectionTitle>120 장보기 시작</SectionTitle>
+          {me.needsReferral && (
+            <Notice tone="warn">
+              시작하려면 비즈니스 파트너의 추천 코드가 필요합니다. <Link href="/dashboard" className="underline">홈에서 코드 넣기</Link>
+            </Notice>
+          )}
+          <div className="rounded-xl p-3" style={{ background: "var(--input-bg)" }}>
+            <div className="flex justify-between text-sm"><span>바로 쓸 수 있는 포인트</span><b>{won(ACCOUNT_UNIT)}</b></div>
+            <div className="flex justify-between text-sm"><span>🔒 잠긴 추가 포인트 (100만P를 다 쓰면 풀림)</span><b className="text-[#10B981]">+{won(DEPOSIT_POINTS)}</b></div>
+            <div className="mt-2 flex justify-between border-t pt-2 text-base font-black" style={{ borderColor: "var(--card-border)" }}>
+              <span>합계</span><span className="text-[#3B4CCA]">{(ACCOUNT_UNIT + DEPOSIT_POINTS).toLocaleString()}원어치</span>
+            </div>
+          </div>
+
+          <div className="mt-3 text-xs font-bold" style={{ color: "var(--text-muted)" }}>결제 방법</div>
+          <div className="mt-1 grid grid-cols-2 gap-2">
+            <button type="button" aria-pressed={pay === "card"} onClick={() => setPay("card")} className={pickCls} style={pay === "card" ? picked : unpicked}>카드</button>
+            <button type="button" aria-pressed={pay === "transfer"} onClick={() => setPay("transfer")} className={pickCls} style={pay === "transfer" ? picked : unpicked}>계좌이체</button>
+          </div>
+
+          <button type="button" onClick={activate} disabled={!!busy || !me.canActivate || me.hold} className={`${btnPrimary} mt-4 w-full`}>
+            {busy === "payment" ? "시작하는 중…" : `${ACCOUNT_UNIT.toLocaleString()}원 결제하고 시작`}
           </button>
-        </div>
+          <Help className="mt-2">
+            지금은 시험 단계라 실제 결제 없이 시작됩니다. 안 쓴 금액은 돌려받을 수 있고(추가 20만P는 사라짐), 추가 20만P를 캐시백으로 받는 것은 결제한 날부터 {CASHBACK_WAIT_BUSINESS_DAYS}영업일 뒤부터입니다.
+          </Help>
 
-        <div
-          className="mt-6 rounded-2xl border border-purple-500/20 p-4 text-xs leading-relaxed text-[#6B7394]"
-          style={{ background: "linear-gradient(135deg, rgba(168, 85, 247, 0.05), rgba(6, 182, 212, 0.05))" }}
-        >
-          <div className="mb-2 text-sm font-bold text-[#3B4CCA]">입금 안내</div>
-          <p><strong>1.</strong> 입금 금액은 즉시 <strong>다랜드 내 계좌(P)</strong>에 반영됩니다.</p>
-          <p><strong>2.</strong> <strong>1원 = 1P</strong>로 1:1 매칭됩니다.</p>
-          <p><strong>3.</strong> <strong>지출 등록 시</strong> 잔액에서 차감, <strong>비선형공식</strong>의 소비자 단계 <strong>120% 적립(재충전)</strong>됩니다.<br/>
-            ※ 차감하여 온·오프 계좌에 이체 → AI검색 모드에 의해 지출금액만큼 다랜드 소비자 단계 <strong>120% 재충전</strong>.</p>
-          <p><strong>4.</strong> 입금액이 클수록 비선형공식에 의해 <strong>120%(100%:분배금액 + 20%:수익)</strong> 분배수익 또한 많아집니다.<br/>
-            시간이 필요없는 수수료 소득으로 1초에 예: <strong>1억 × 20% = 2천만원 적립</strong> 가능.</p>
-          <p><strong>5.</strong> 비선형공식 알고리즘에 의해 <strong>하루에도 횟수 제한 없이 증액</strong>되는 구조로 <strong>특허등록</strong> 개발했습니다. <span className="text-[#EF4444]">* 1~2일 영업일 빼고.</span></p>
-          <p><strong>6.</strong> 입금액은 <strong>언제든 출금 가능</strong>합니다.</p>
-          <p className="mt-2 pt-2 border-t border-purple-500/15">
-            <strong className="text-[#a855f7]">🏢 사업자/식당 사장님:</strong> 다랜드의 <strong>결제플랫폼</strong>에 가입하는 것만으로도
-            <strong className="text-[#10B981]"> 고객 매출 전부가 수익</strong>으로 환산됩니다.
-            (사업자 지출이 전부 120% 적립 → 매출 = 수익)
-          </p>
-        </div>
-        </div>
-        {/* ===== /메인 컬럼 ===== */}
-
-        {/* ===== 우측 정보 패널 (PC 전용) ===== */}
-        <aside className="mt-5 hidden flex-col gap-4 lg:mt-0 lg:flex lg:sticky lg:top-[4.5rem]">
-          {/* 현재 잔액 */}
-          <div
-            className="rounded-2xl border border-cyan-500/20 p-5"
-            style={{ background: "linear-gradient(135deg, rgba(6, 182, 212, 0.08), rgba(168, 85, 247, 0.08))" }}
-          >
-            <div className="text-xs text-[#6B7394]">현재 잔액 (사용 가능)</div>
-            <div className="mt-1 text-3xl font-black text-[#3B4CCA]">
-              {balance.toLocaleString()}<span className="text-lg">P</span>
+          <div className="mt-4 border-t pt-4" style={{ borderColor: "var(--card-border)" }}>
+            <div className="flex items-baseline justify-between text-sm">
+              <b>소개로 열 수 있는 포인트 최대 {won(me.achievementTarget)}</b>
+              <span>받은 것 {won(me.achievementPoints)}</span>
             </div>
-            <div className="mt-1 text-xs text-[#6B7394]">= {balance.toLocaleString()}원 · 1P = 1원</div>
-          </div>
-
-          {/* 입금 계좌 안내 */}
-          <div className="rounded-2xl border p-5" style={{ borderColor: "var(--card-border)", background: "var(--card-bg)" }}>
-            <div className="mb-3 text-sm font-bold text-[#1A1F36]">🏦 입금 계좌 안내</div>
-            <div className="mb-2 text-xs text-[#6B7394]">예금주 : <strong className="text-[#1A1F36]">(주)다랜드</strong></div>
-            <div className="space-y-2 text-xs">
-              {([["신한은행", "110-123-456789"], ["국민은행", "123-456-789012"], ["하나은행", "234-567-890123"]] as [string, string][]).map(([bank, acct]) => (
-                <div key={bank} className="flex items-center justify-between rounded-lg bg-[#F7F8FC] px-3 py-2">
-                  <span className="text-[#6B7394]">{bank}</span>
-                  <span className="font-bold text-[#1A1F36]">{acct}</span>
-                </div>
-              ))}
+            <div className="mt-2 h-2 overflow-hidden rounded-full" style={{ background: "var(--input-bg)" }}>
+              <div className="h-full rounded-full bg-[#10B981]" style={{ width: `${achievementPct}%` }} />
             </div>
-            <p className="mt-3 text-[10px] text-[#6B7394]">※ 정식 출시 시 실제 입금 계좌로 전환됩니다. (베타: 가상 입금)</p>
+            <Help className="mt-2">
+              결제하지 않아도 됩니다. 내가 소개한 회원이 100만원을 결제하면 소개 감사 포인트 5만P가 생기고, 초록불이 된 만큼 바로 쓸 수 있습니다. 소개 20건이면 100만P입니다.
+              {` 내 추천 코드 ${me.partnerCode} · 소개한 회원 ${me.referredCount}명.`}
+            </Help>
           </div>
+        </Card>
+      )}
 
-          {/* 안내사항 */}
-          <div className="rounded-2xl border p-5" style={{ borderColor: "var(--card-border)", background: "var(--card-bg)" }}>
-            <div className="mb-2 text-sm font-bold text-[#1A1F36]">📌 안내사항</div>
-            <ul className="space-y-1.5 text-xs text-[#6B7394]">
-              <li>• 입금은 실시간으로 반영됩니다.</li>
-              <li>• 자동이체(CMS)는 신청 후 익월부터 적용됩니다.</li>
-              <li>• 입금 한도는 1회 최대 100억원입니다.</li>
-              <li>• 문의 : 고객센터 1588-0000</li>
-            </ul>
+      {/* 3단계: 사용 */}
+      {step === 3 && (
+        <>
+          <Card>
+            <SectionTitle>100만P 쓰기</SectionTitle>
+            <div className="mb-2 rounded-xl p-3 text-sm" style={{ background: "var(--input-bg)" }}>
+              <div className="flex justify-between"><span>내 포인트</span><b>{won(me.balance + me.depositPoints)}</b></div>
+              <div className="flex justify-between"><span>지금 쓸 수 있는 포인트</span><b>{won(me.balance)}</b></div>
+              <div className="flex justify-between"><span>🔒 잠김 (100만P를 다 쓰면 풀림)</span><b>{won(me.depositPoints)}</b></div>
+            </div>
+            <div className="flex items-baseline justify-between text-sm">
+              <span>이번 회차에 쓴 금액</span>
+              <b>{won(Math.min(me.cycleSpent, me.cycleTarget))} / {won(me.cycleTarget)}</b>
+            </div>
+            <div className="mt-2 h-2 overflow-hidden rounded-full" style={{ background: "var(--input-bg)" }}>
+              <div className="h-full rounded-full bg-[#3B4CCA]" style={{ width: `${Math.min(100, Math.round((me.cycleSpent / me.cycleTarget) * 100))}%` }} />
+            </div>
+            <Help className="mt-2">추가 {won(me.depositPoints)}는 {won(Math.max(0, me.cycleTarget - me.cycleSpent))}를 더 쓰면 받을 수 있습니다.</Help>
+            <Link href="/stores" className={`${btnPrimary} mt-3 w-full`}>상품 보러 가기</Link>
+          </Card>
+          {unusedCard}
+        </>
+      )}
+
+      {/* 4단계: 추가 20만P 받기 */}
+      {step === 4 && (
+        <Card>
+          <SectionTitle>추가 {won(me.depositPoints)} 어떻게 받을까요</SectionTitle>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <div className="rounded-xl border p-3" style={{ borderColor: "var(--card-border)" }}>
+              <div className="text-sm font-bold">포인트로 쓰기</div>
+              <Help className="mt-1">{won(me.depositPoints)}가 바로 쓸 수 있는 포인트로 옮겨집니다.</Help>
+              <button type="button" onClick={() => settle("use")} disabled={!!busy} className={`${btnPrimary} mt-3 w-full`}>
+                {busy === "use" ? "옮기는 중…" : "포인트로 쓰기"}
+              </button>
+            </div>
+            <div className="rounded-xl border p-3" style={{ borderColor: "var(--card-border)" }}>
+              <div className="text-sm font-bold">캐시백 {me.depositPoints.toLocaleString()}원</div>
+              {!me.canRefundDeposit ? (
+                <Help className="mt-1">이 추가 포인트는 캐시백으로 받을 수 없습니다. 포인트로 써 주세요.</Help>
+              ) : !me.canCashback ? (
+                <Help className="mt-1">캐시백은 결제한 날부터 {CASHBACK_WAIT_BUSINESS_DAYS}영업일이 지난 <b>{day(me.cashbackAt)}</b>부터 신청할 수 있습니다. 포인트로 쓰기는 지금 됩니다.</Help>
+              ) : (
+                <>
+                  <Help className="mt-1">{me.depositPoints.toLocaleString()}원을 돈으로 받습니다. 관리자가 확인한 뒤 보냅니다.</Help>
+                  {askRefund ? (
+                    <>
+                      <Payout card={paidByCard} payout={payout} setPayout={setPayout} account={account} setAccount={setAccount} id="refund-account" />
+                      <button type="button" onClick={() => settle("refund")} disabled={!!busy || !wayReady} className={`${btnPrimary} mt-3 w-full`}>
+                        {busy === "refund" ? "신청하는 중…" : "캐시백 신청"}
+                      </button>
+                    </>
+                  ) : (
+                    <button type="button" onClick={() => { setAskRefund(true); setAccount(""); }} disabled={!!busy} className={`${btnLine} mt-3 w-full`} style={{ borderColor: "var(--input-border)" }}>
+                      캐시백으로 받기
+                    </button>
+                  )}
+                </>
+              )}
+            </div>
           </div>
-        </aside>
-        {/* ===== /우측 정보 패널 ===== */}
-      </div>
-
-      <Navbar />
-    </div>
+          <Help className="mt-3">한 번 고르면 바꿀 수 없습니다.</Help>
+        </Card>
+      )}
+    </PageShell>
   );
 }

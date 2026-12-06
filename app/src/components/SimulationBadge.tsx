@@ -16,7 +16,7 @@ export default function SimulationBadge() {
   const { user } = useAuth();
   return (
     <div
-      className={`pointer-events-none fixed left-1/2 top-[1.4rem] z-50 -translate-x-1/2 whitespace-nowrap rounded-full border px-2.5 py-0.5 text-[11px] font-bold leading-4 ${
+      className={`pointer-events-none fixed left-1/2 top-[1.4rem] z-50 -translate-x-1/2 whitespace-nowrap rounded-full border px-2.5 py-0.5 text-xs font-bold leading-4 ${
         user ? "hidden lg:block lg:left-[calc(50%+8rem)]" : ""
       }`}
       style={{

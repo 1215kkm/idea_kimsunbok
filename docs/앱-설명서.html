@@ -1,0 +1,184 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>다랜드 앱 설명서</title>
+<style>
+  :root {
+    --bg: #F7F8FC; --card: #FFFFFF; --line: #E0E3EC; --text: #1A1F36; --muted: #565E7E;
+    --primary: #3B4CCA; --plus: #0B7A55; --minus: #C62828; --warn-bg: #FFF6DB; --warn-line: #E0A800;
+    --soft: #EEF0FA;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #12141C; --card: #1D2130; --line: #353B52; --text: #F1F3FA; --muted: #B4BAD2;
+      --primary: #9AA8FF; --plus: #4FD6A4; --minus: #FF8A80; --warn-bg: #3A3013; --warn-line: #E0A800;
+      --soft: #272C40;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font-family: "Pretendard", "Malgun Gothic", "Apple SD Gothic Neo", system-ui, sans-serif;
+    font-size: 16px; line-height: 1.7; word-break: keep-all; overflow-wrap: anywhere;
+  }
+  .wrap { max-width: 860px; margin: 0 auto; padding: 24px 16px 64px; }
+  h1 { font-size: 28px; line-height: 1.3; margin: 8px 0 4px; }
+  h2 { font-size: 20px; margin: 44px 0 12px; padding-top: 12px; border-top: 2px solid var(--line); }
+  h3 { font-size: 16px; margin: 22px 0 6px; }
+  p { margin: 8px 0; }
+  .sub { color: var(--muted); font-size: 14px; }
+  .tag { display: inline-block; border: 1px solid var(--line); background: var(--card); color: var(--muted);
+         border-radius: 999px; padding: 1px 10px; font-size: 14px; font-weight: 700; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 16px; margin: 12px 0; }
+  .warn { background: var(--warn-bg); border: 1px solid var(--warn-line); border-radius: 14px; padding: 14px 16px; margin: 12px 0; }
+  .warn b { display: block; margin-bottom: 2px; }
+  nav.toc { display: flex; flex-wrap: wrap; gap: 8px; margin: 16px 0 0; }
+  nav.toc a { text-decoration: none; color: var(--primary); background: var(--card); border: 1px solid var(--line);
+              border-radius: 10px; padding: 8px 12px; font-size: 14px; font-weight: 700; }
+  nav.toc a:hover { background: var(--soft); }
+  table { width: 100%; border-collapse: collapse; background: var(--card); border: 1px solid var(--line);
+          border-radius: 12px; overflow: hidden; font-size: 16px; }
+  th, td { padding: 10px 12px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+  th { background: var(--soft); font-size: 14px; }
+  tr:last-child td { border-bottom: 0; }
+  .plus { color: var(--plus); font-weight: 800; white-space: nowrap; }
+  .minus { color: var(--minus); font-weight: 800; white-space: nowrap; }
+  .same { color: var(--muted); font-weight: 800; white-space: nowrap; }
+  ol.steps { list-style: none; padding: 0; margin: 12px 0; counter-reset: s; }
+  ol.steps li { counter-increment: s; position: relative; background: var(--card); border: 1px solid var(--line);
+                border-radius: 14px; padding: 14px 16px 14px 60px; margin: 10px 0; }
+  ol.steps li::before { content: counter(s); position: absolute; left: 16px; top: 14px; width: 32px; height: 32px;
+                        border-radius: 50%; background: var(--primary); color: var(--bg); font-weight: 800;
+                        display: flex; align-items: center; justify-content: center; }
+  ol.steps b.t { display: block; font-size: 16px; }
+  .calc label { display: block; font-size: 14px; font-weight: 700; margin-top: 10px; }
+  .calc input { width: 100%; font-size: 16px; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--line);
+                background: var(--bg); color: var(--text); }
+  .calc .row { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  .result { margin-top: 14px; border-radius: 12px; background: var(--soft); padding: 12px 14px; }
+  .result .big { font-size: 20px; font-weight: 800; }
+  .bar { display: flex; height: 34px; border-radius: 8px; overflow: hidden; margin: 10px 0 6px; border: 1px solid var(--line); }
+  .bar span { display: flex; align-items: center; justify-content: center; font-size: 12px; font-weight: 800; color: #fff; }
+  .legend { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 4px 16px; font-size: 14px; }
+  .dot { display: inline-block; width: 12px; height: 12px; border-radius: 3px; margin-right: 6px; vertical-align: -1px; }
+  code { background: var(--soft); border-radius: 6px; padding: 1px 6px; font-size: 14px; }
+  @media (max-width: 560px) {
+    h1 { font-size: 28px; }
+    th, td { padding: 9px 8px; font-size: 16px; }
+    .calc .row { grid-template-columns: 1fr; gap: 0; }
+    .plus, .minus, .same { white-space: normal; }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <span class="tag">시뮬레이션 · 검증 전</span>
+  <h1>다랜드 앱 설명서 (버전 3)</h1>
+  <p class="sub">2026년 12월 5일 선언한 비즈니스 모델 버전 3 기준 · 앱 안의 「비즈니스 모델」「연산 모듈」 화면과 같은 내용입니다</p>
+
+  <div class="warn">
+    <b>한 줄로</b>
+    가입하면 100만P 계정을 받고, 100만원을 결제하면 쓸 수 있는 100만P와 추가 20만P가 됩니다. 결제하지 않으면 소개 감사 포인트가 생기는 만큼씩만 열립니다.
+    100만P를 다 쓰면 추가 20만P를 캐시백으로 받을지 포인트로 쓸지 고릅니다. 지금은 실제 결제·송금 없이 숫자만 움직입니다.
+  </div>
+
+  <nav class="toc">
+    <a href="#step">1. 계정의 네 단계</a>
+    <a href="#change">2. 포인트가 변하는 경우</a>
+    <a href="#fee">3. 소개 감사 포인트 (초록불·빨간불)</a>
+    <a href="#calc">4. 직접 계산해 보기</a>
+    <a href="#rule">5. 그 밖의 규칙</a>
+    <a href="#state">6. 점검 결과와 남은 일</a>
+  </nav>
+
+  <h2 id="step">1. 계정의 네 단계</h2>
+  <ol class="steps">
+    <li><b class="t">가입</b>100만P 계정과 내 추천 코드를 받습니다. 계정은 아직 쓸 수 없는 대기 상태입니다. 소개해 준 사람의 추천 코드를 홈에서 등록합니다.</li>
+    <li><b class="t">120 장보기</b>「120 장보기」에서 100만원을 결제합니다. 쓸 수 있는 100만P + 추가 20만P가 생깁니다.</li>
+    <li><b class="t">사용</b>「쇼핑」에서 여섯 종목의 상품·서비스를 삽니다. 쓴 만큼만 줄고, 추가 20만P는 잠겨 있습니다.</li>
+    <li><b class="t">추가 20만P 받기</b>100만P를 다 쓰면 「120 장보기」 화면에 선택이 나옵니다. 포인트로 쓰면 잔액에 20만P가 들어오고, 돈으로 받으면 계좌를 적어 환급을 신청합니다. 고른 뒤 다시 결제할 수 있습니다.</li>
+  </ol>
+  <p class="sub"><b>1차 조정 (2026-12-06)</b>: 결제하고 안 쓴 금액은 돌려받을 수 있습니다 (10만P를 썼으면 90만원). 돌려받으면 추가 20만P는 사라지고, 화면에서 한 번 더 묻습니다. 캐시백 20만원은 결제한 날부터 7영업일 뒤부터 신청할 수 있고, 카드로 결제했으면 카드로도 돌려받습니다. 캐시백을 2번 잇달아 받으면 다음 결제·구매 전에 상담원이 연락합니다.</p>
+  <p class="sub"><b>결제하지 않는 길</b>: 내가 소개한 회원이 100만원을 결제하면 소개 감사 포인트 5만P가 생기고, 초록불이 된 만큼 바로 쓸 수 있는 포인트로 하나씩 쌓입니다. 이 누적이 <b>업적</b>입니다. 100만P를 한꺼번에 주지 않으며 추가 20만P도 없습니다. 계약 20건이면 가입 계정 100만P가 다 열립니다. 사용자와 소개자는 같은 사람일 수 있습니다.</p>
+
+  <h2 id="change">2. 포인트가 변하는 경우</h2>
+  <table>
+    <tr><th style="width:28%">하는 일</th><th style="width:36%">바뀌는 것</th><th>설명</th></tr>
+    <tr><td>120 장보기</td><td><span class="plus">잔액 + 100만P</span><br><span class="plus">추가 20만P + 20만P</span></td><td>100만원 결제. 앞 회차 추가 20만P를 정리해야 다시 할 수 있습니다.</td></tr>
+    <tr><td>소개 감사 포인트 초록불</td><td><span class="plus">소개자 잔액 + 5만P</span></td><td>업적(누적)도 5만P 늘어납니다. 따로 더 주는 것은 없습니다.</td></tr>
+    <tr><td>상품 구매</td><td><span class="minus">잔액 − 상품값</span></td><td>다시 적립되지 않습니다. 재고도 수량만큼 줄어듭니다.</td></tr>
+    <tr><td>추가 20만P → 포인트</td><td><span class="plus">잔액 + 20만P</span> · <span class="minus">추가 20만P − 20만P</span></td><td>100만P를 다 쓴 뒤.</td></tr>
+    <tr><td>추가 20만P → 돈</td><td><span class="minus">추가 20만P − 20만P</span></td><td>캐시백 신청 20만원이 생기고, 관리자가 보낸 뒤 「송금 완료」로 닫습니다.</td></tr>
+    <tr><td>제공 완료 (업체)</td><td><span class="plus">업체 적립금 + 공급가</span></td><td>이때 남은 금액(판매가 − 공급가)이 소개 감사 포인트 초록불 계산에 쌓입니다.</td></tr>
+    <tr><td>재고 없음 (업체)</td><td><span class="plus">회원 잔액 + 상품값</span><br><span class="plus">회원 + 10%</span> · <span class="minus">업체 적립금 − 10%</span></td><td>상품값은 항상 돌려줍니다. 10% 보상은 관리자가 켜 두었을 때만. 쓴 금액에서도 빠집니다.</td></tr>
+  </table>
+
+  <h2 id="fee">3. 소개 감사 포인트 (초록불·빨간불)</h2>
+  <p>소개한 회원이 100만원을 결제하면 소개자에게 소개 감사 포인트 5%(5만P)가 잡힙니다. 결제 1건에 한 번뿐입니다.</p>
+  <table>
+    <tr><th style="width:28%">구분</th><th>언제 쓸 수 있나</th></tr>
+    <tr><td><span class="plus">● 초록불</span></td><td>처음 유치한 1건은 바로 쓸 수 있습니다.</td></tr>
+    <tr><td><span class="minus">● 빨간불</span></td><td>그다음부터는 대기. 소개한 회원의 구매에서 회사에 남은 금액(판매가 − 공급가, 제공 완료된 주문만)이 결제액의 25%(25만P)를 넘으면 초록불로 바뀌어 잔액에 들어옵니다.</td></tr>
+  </table>
+  <p class="sub">25%는 추가 20만P 20% + 소개 감사 포인트 5%입니다. 공급가가 판매가의 80%면 125만P어치를 사야 넘으므로, 한 회차(100만P)만으로는 초록불이 되지 않습니다. 소개자는 홈 화면에서 건별 진행 상황을 봅니다.</p>
+
+  <h2 id="calc">4. 직접 계산해 보기</h2>
+  <div class="card calc">
+    <div class="row">
+      <div><label for="sup">공급가 ÷ 판매가 (%)</label><input id="sup" inputmode="numeric" value="80"></div>
+    </div>
+    <div class="result" id="out" aria-live="polite"></div>
+  </div>
+
+  <h2 id="rule">5. 그 밖의 규칙</h2>
+  <h3>여섯 종목</h3>
+  <p>① 식료품·식자재 ② 생필품 ③ 음식점 ④ 근린생활(판매점) ⑤ 화장품·건강식품·의료기 ⑥ 생활가전·전자기기·가구</p>
+  <h3>종목 한도와 레벨</h3>
+  <p>1레벨은 한 종목에 6분의 1(100만 120 장보기 시 20만P), 레벨이 오르면 최고 80%까지. 추천으로 가입한 초기 가입자는 종목 한도가 없습니다.</p>
+  <p class="sub">레벨이 오르는 금액(300만·1,000만·3,000만)과 2·3레벨 비율(30%·50%), 재고 없음 보상 10%는 임시로 넣은 값입니다.</p>
+  <h3>업체와 가격</h3>
+  <p>업체가 상품·재고를 올리면 관리자가 공급가를 정합니다. 공급가를 정한 상품만 고객에게 보이고, 공급가는 고객에게 보이지 않습니다.</p>
+  <h3>이 사이클이 유지되는 조건</h3>
+  <p>회사가 내주는 포인트는 판매 마진으로 메웁니다. 필요한 판매 마진은 결제 회원만 있을 때 16.7%, 추가 20만P를 돈으로 돌려주면 20%, 소개 감사 포인트까지 전부 나가면 23.8%입니다. 그래서 판매 마진이 점점 높아져야 하고, 부가가치가 높은 상품과 서비스가 계속 개발되어야 합니다.</p>
+  <h3>생태계 신호등</h3>
+  <p>홈과 「생태계 모니터」에서 회원·소개자 모두 같은 불을 봅니다. 실제 판매 마진(제공 완료된 주문의 판매가 − 공급가)이 16.7% 미만이면 <span class="minus">빨간불</span>, 16.7% 이상 23.8% 미만이면 노란불(적정 범주), 23.8% 이상이면 <span class="plus">초록불</span>(모든 비용을 치르고도 계속 수익)입니다.</p>
+  <h3>영업비</h3>
+  <p>추가 20만P 20%와 초록불이 된 소개 감사 포인트를 영업비로 잡습니다. 관리자 「모델 운영」이 판매 차액과 나란히 보여 줍니다.</p>
+
+  <h2 id="state">6. 점검 결과와 남은 일</h2>
+  <table>
+    <tr><th>확인한 것</th><th>결과</th></tr>
+    <tr><td>앱 만들기(빌드)</td><td><span class="plus">통과</span></td></tr>
+    <tr><td>자동 시험 80개 (버전 3 연산 28개 포함)</td><td><span class="plus">모두 통과</span></td></tr>
+    <tr><td>체험 모드에서 직접 눌러 보기<br><span class="sub">가입 → 추천 등록 → 결제 120 장보기 → 100만P 구매 → 캐시백 신청 → 관리자 송금 완료</span></td><td><span class="plus">숫자 일치</span><br><span class="sub">120 장보기 뒤 1,000,000P + 추가 20만P 200,000P, 구매 뒤 0P, 캐시백 신청 200,000원, 영업비 250,000P</span></td></tr>
+    <tr><td>소개 감사 포인트 빨간불 → 초록불, 결제 없는 회원의 소개 감사 포인트 누적</td><td><span class="same">자동 시험으로만 확인</span><br><span class="sub">회원 두 명이 필요해 화면에서는 눌러 보지 않았습니다.</span></td></tr>
+    <tr><td>실제 서버(Firebase)에서 눌러 보기</td><td><span class="minus">아직 안 함</span></td></tr>
+  </table>
+  <div class="warn">
+    <b>실제 돈을 받기 전에</b>
+    돈을 미리 받아 포인트로 바꿔 주고 일부를 추가 20만P로 돌려주는 방식은 선불 충전금·예치금 관련 법의 적용을 받을 수 있습니다. 실제 결제와 환급을 붙이기 전에 변호사 확인이 먼저입니다.
+  </div>
+
+</div>
+<script>
+  const $ = (id) => document.getElementById(id);
+  const num = (v) => parseInt(String(v).replace(/[^0-9]/g, ""), 10) || 0;
+  const W = (n) => Math.round(Math.abs(n)).toLocaleString("ko-KR") + "원";
+  const sign = (v) => "<span class='" + (v >= 0 ? "plus" : "minus") + "'>" + (v >= 0 ? "+" : "−") + W(v) + "</span>";
+  function draw() {
+    const sup = Math.min(100, num($("sup").value)) / 100, U = 1000000, D = 200000, F = 50000;
+    $("out").innerHTML =
+      "<span class='big'>계정 하나(100만)를 끝까지 썼을 때 회사 손익</span><br>" +
+      "결제 120 장보기 · 추가 20만P를 포인트로 씀: " + sign(U - (U + D) * sup) + "<br>" +
+      "결제 120 장보기 · 추가 20만P를 돈으로 돌려줌: " + sign(U - D - U * sup) + "<br>" +
+      "위 두 경우에 소개 감사 포인트 5만P까지 쓰이면: " + sign(U - (U + D + F) * sup) + " / " + sign(U - D - (U + F) * sup) + "<br>" +
+      "<span class='sub'>소개 감사 포인트 초록불까지 필요한 구매액: " + (sup < 1 ? W(250000 / (1 - sup)) : "넘을 수 없음") + "</span>";
+  }
+  $("sup").addEventListener("input", draw);
+  draw();
+</script>
+</body>
+</html>

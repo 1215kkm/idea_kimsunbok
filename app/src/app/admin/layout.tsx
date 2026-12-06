@@ -26,6 +26,7 @@ interface MenuItem {
 
 const MENU: MenuItem[] = [
   { href: "/admin", label: "대시보드", icon: "dashboard" },
+  { href: "/admin/model", label: "모델 운영", icon: "scale" },
   { href: "/admin/members", label: "회원", icon: "users" },
   { href: "/admin/deposits", label: "입금", icon: "deposit" },
   { href: "/admin/spend", label: "지출", icon: "receipt" },

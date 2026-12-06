@@ -1,234 +1,89 @@
 "use client";
 
-import { useAuth } from "@/contexts/AuthContext";
-import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
-import { collection, query, where, orderBy, getDocs } from "firebase/firestore";
-import { db, isConfigured } from "@/lib/firebase";
-import { getTransactions as getDemoTxs, getStats as getDemoStats } from "@/lib/demo-store";
-import Navbar from "@/components/Navbar";
+import { market, marketErrorMessage, won } from "@/lib/market-client";
+import type { TxView } from "@/lib/market-core";
+import { Card, Help, Loading, Notice, PageShell, fmtDate, useMe } from "@/components/Ui";
 
-type FirestoreTimestamp = { toDate: () => Date };
-
-interface Transaction {
-  id: string;
-  type?: string;
-  storeName?: string;
-  categoryName?: string;
-  amount: number;
-  totalAccumulation: number;
-  nonlinearResult?: {
-    principal: number;
-    bonus: number;
-    rate: number;
-  };
-  inviteCode?: string;
-  withdrawalId?: string;
-  createdAt: FirestoreTimestamp | number | null;
-}
-
-const TYPE_META: Record<
-  string,
-  { label: string; icon: string; color: string; sign: "plus" | "minus" }
-> = {
-  spend: { label: "지출등록", icon: "💳", color: "#10B981", sign: "plus" },
-  invite_invitee: { label: "초대 가입 보상", icon: "🎁", color: "#10B981", sign: "plus" },
-  invite_advertiser: { label: "광고주 초대 수익", icon: "📢", color: "#10B981", sign: "plus" },
-  withdrawal_request: { label: "출금 요청", icon: "🏦", color: "#EF4444", sign: "minus" },
-  withdrawal_refund: { label: "출금 환불", icon: "↩️", color: "#10B981", sign: "plus" },
-  reward_lock: { label: "리워드 예산 잠금", icon: "🔒", color: "#EF4444", sign: "minus" },
-  reward_out: { label: "리워드 지급 (잠금 예산에서)", icon: "📤", color: "#6B7394", sign: "minus" },
-  reward_in: { label: "가입 리워드 수령", icon: "🎁", color: "#10B981", sign: "plus" },
-  reward_refund: { label: "리워드 잔여 예산 반환", icon: "↩️", color: "#10B981", sign: "plus" },
+const TYPE_LABEL: Record<string, string> = {
+  activation: "120 장보기 시작",
+  unused_refund: "안 쓴 금액 환불 신청",
+  ad_cash: "소개 감사 포인트 현금 신청",
+  leave: "회원 탈퇴 (남은 포인트 사라짐)",
+  deposit_use: "추가 20만P → 포인트로 쓰기",
+  deposit_refund: "캐시백 신청",
+  achievement: "업적 (이전 방식)",
+  referral_fee_pending: "소개 감사 포인트 (빨간불 · 대기)",
+  deposit: "충전 (이전 방식)",
+  purchase: "상품 구매",
+  purchase_refund: "재고 없음 환급",
+  stockout_comp: "재고 없음 보상",
+  referral_fee: "소개 감사 포인트",
+  supplier_sale: "업체 적립금 (판매)",
+  supplier_penalty: "업체 적립금 차감",
+  spend: "지출등록 (이전 방식)",
+  withdrawal_request: "출금 신청 (이전 방식)",
+  withdrawal_refund: "출금 환급 (이전 방식)",
+  reward_lock: "리워드 예산 잠금 (이전 방식)",
+  reward_out: "리워드 지급 (이전 방식)",
+  reward_in: "가입 리워드 (이전 방식)",
+  reward_refund: "리워드 예산 반환 (이전 방식)",
+  invite_invitee: "초대 보상 (이전 방식)",
+  invite_advertiser: "초대 수익 (이전 방식)",
 };
 
 export default function HistoryPage() {
-  const { user, loading } = useAuth();
-  const router = useRouter();
-  const [txs, setTxs] = useState<Transaction[]>([]);
-  const [stats, setStats] = useState({ spent: 0, earned: 0, count: 0 });
-  const [error, setError] = useState<string | null>(null);
-  const [fetching, setFetching] = useState(true);
-
-  useEffect(() => {
-    if (!loading && !user) router.push("/");
-  }, [user, loading, router]);
+  const { user, me, error } = useMe();
+  const [txs, setTxs] = useState<TxView[] | null>(null);
+  const [fail, setFail] = useState("");
 
   useEffect(() => {
     if (!user) return;
-    if (!isConfigured || !db) {
-      const list = getDemoTxs(user).map((t) => ({
-        id: t.id,
-        type: "spend",
-        storeName: t.storeName || t.categoryName,
-        categoryName: t.categoryName,
-        amount: t.amount,
-        totalAccumulation: t.totalAccumulation,
-        nonlinearResult: t.nonlinearResult,
-        createdAt: t.createdAt,
-      })) as Transaction[];
-      /* eslint-disable react-hooks/set-state-in-effect */
-      setTxs(list);
-      setStats(getDemoStats(user));
-      setFetching(false);
-      /* eslint-enable react-hooks/set-state-in-effect */
-      return;
-    }
-    const fetchTxs = async () => {
-      setFetching(true);
-      setError(null);
-      try {
-        const q = query(
-          collection(db!, "transactions"),
-          where("consumerId", "==", user.uid),
-          orderBy("createdAt", "desc"),
-        );
-        const snap = await getDocs(q);
-        const list: Transaction[] = [];
-        let spent = 0;
-        let earned = 0;
-        snap.forEach((d) => {
-          const data = d.data() as Transaction;
-          list.push({ ...data, id: d.id });
-          if (data.type === "spend") {
-            spent += data.amount || 0;
-            earned += data.totalAccumulation || 0;
-          } else if (
-            data.type === "invite_invitee" ||
-            data.type === "invite_advertiser" ||
-            data.type === "withdrawal_refund" ||
-            data.type === "reward_in" ||
-            data.type === "reward_refund"
-          ) {
-            earned += data.totalAccumulation || 0;
-          } else if (!data.type) {
-            spent += data.amount || 0;
-            earned += data.totalAccumulation || 0;
-          }
-        });
-        setTxs(list);
-        setStats({ spent, earned, count: list.length });
-      } catch (err) {
-        const msg =
-          err instanceof Error && err.message.includes("requires an index")
-            ? "Firestore 인덱스가 필요합니다. 인덱스 생성이 완료될 때까지 1~2분 기다려 주세요."
-            : "거래 내역을 불러오지 못했습니다.";
-        setError(msg);
-        console.error("[history] fetch failed:", err);
-      } finally {
-        setFetching(false);
-      }
-    };
-    fetchTxs();
+    market<TxView[]>(user, "myTransactions")
+      .then(setTxs)
+      .catch((err) => { setTxs([]); setFail(marketErrorMessage(err)); });
   }, [user]);
 
-  if (loading || !user) {
-    return <div className="flex min-h-screen items-center justify-center text-[#6B7394]">로딩 중...</div>;
-  }
-
-  const formatDate = (createdAt: Transaction["createdAt"]) => {
-    if (!createdAt) return "";
-    if (typeof createdAt === "number") return new Date(createdAt).toLocaleString("ko-KR");
-    if (typeof (createdAt as FirestoreTimestamp).toDate === "function") {
-      return (createdAt as FirestoreTimestamp).toDate().toLocaleString("ko-KR");
-    }
-    return "";
-  };
+  if (!user || !me) return <PageShell title="기록">{error ? <Notice tone="error">{error}</Notice> : <Loading />}</PageShell>;
 
   return (
-    <div className="min-h-screen pb-20">
-      <div className="dark-header border-b border-[#E8EAF0] bg-white/95 px-5 py-4 pl-16 pr-16 lg:px-6">
-        <h1 className="text-lg font-bold">포인트 내역</h1>
-        <p className="text-xs dark-text-muted text-[#6B7394]">지출 / 초대 / 출금 등 모든 활동 기록</p>
-      </div>
-
-      <div className="grid grid-cols-3 gap-3 p-5">
-        <div className="dark-card rounded-xl border border-[#E8EAF0] bg-white p-4 text-center">
-          <div className="text-xs dark-text-muted text-[#6B7394]">총 결제</div>
-          <div className="mt-1 text-lg font-bold text-[#EF4444]">{stats.spent.toLocaleString()}</div>
-          <div className="text-xs text-[#9CA3C1]">원</div>
-        </div>
-        <div className="dark-card rounded-xl border border-[#E8EAF0] bg-white p-4 text-center">
-          <div className="text-xs dark-text-muted text-[#6B7394]">총 적립</div>
-          <div className="mt-1 text-lg font-bold text-[#10B981]">{stats.earned.toLocaleString()}</div>
-          <div className="text-xs dark-text-sub text-[#9CA3C1]">P</div>
-        </div>
-        <div className="dark-card rounded-xl border border-[#E8EAF0] bg-white p-4 text-center">
-          <div className="text-xs dark-text-muted text-[#6B7394]">거래</div>
-          <div className="mt-1 text-lg font-bold text-[#3B4CCA]">{stats.count}</div>
-          <div className="text-xs text-[#9CA3C1]">건</div>
-        </div>
-      </div>
-
-      {error && (
-        <div className="mx-5 mb-4 rounded-xl border border-[#EF4444]/30 bg-[#EF4444]/5 px-4 py-3 text-xs text-[#EF4444]">
-          {error}
-        </div>
-      )}
-
-      <div className="px-5">
-        {fetching ? (
-          <div className="dark-card rounded-xl border border-[#E8EAF0] bg-white p-10 text-center text-sm text-[#6B7394]">
-            불러오는 중...
-          </div>
-        ) : txs.length === 0 && !error ? (
-          <div className="dark-card rounded-xl border border-[#E8EAF0] bg-white p-10 text-center text-sm dark-text-muted text-[#6B7394]">
-            아직 거래 내역이 없습니다.
-          </div>
-        ) : (
-          <div className="space-y-2">
-            {txs.map((tx) => {
-              const meta = (tx.type && TYPE_META[tx.type]) || {
-                label: tx.categoryName || "거래",
-                icon: "📝",
-                color: "#10B981",
-                sign: "plus" as const,
-              };
-              const sign = meta.sign === "minus" ? "-" : "+";
-              const displayAmount = tx.totalAccumulation || tx.amount || 0;
+    <PageShell title="기록" sub={`잔액 ${won(me.balance)} · 포인트가 늘고 줄어든 내역`}>
+      {fail && <Notice tone="error">{fail}</Notice>}
+      {txs === null ? (
+        <Loading />
+      ) : txs.length === 0 ? (
+        <Card><Help>아직 기록이 없습니다. 120 장보기를 시작하면 여기에 남습니다.</Help></Card>
+      ) : (
+        <Card className="!p-0">
+          <ul className="dl-list">
+            {txs.map((t) => {
+              const delta = t.supplierDelta || t.delta;
+              const supplier = t.supplierDelta !== 0;
               return (
-                <div
-                  key={tx.id}
-                  className="dark-card rounded-xl border border-[#E8EAF0] bg-white px-4 py-3"
-                >
-                  <div className="flex items-center justify-between">
-                    <div className="flex items-center gap-2 min-w-0">
-                      <span className="text-lg">{meta.icon}</span>
-                      <div className="min-w-0">
-                        <div className="font-medium truncate">
-                          {tx.storeName || tx.categoryName || meta.label}
-                        </div>
-                        <div className="text-[11px] text-[#6B7394]">{meta.label}</div>
-                      </div>
-                    </div>
-                    <div className="text-right shrink-0">
-                      <div className="text-sm font-bold" style={{ color: meta.color }}>
-                        {sign}
-                        {Math.abs(displayAmount).toLocaleString()}P
-                      </div>
-                      {tx.type === "spend" && tx.amount > 0 && (
-                        <div className="text-[10px] text-[#6B7394]">
-                          -{tx.amount.toLocaleString()}원 결제
-                        </div>
-                      )}
-                    </div>
+                <li key={t.id} className="flex items-center justify-between gap-3 px-4 py-3">
+                  <div className="min-w-0">
+                    <div className="text-sm font-bold">{TYPE_LABEL[t.type] || t.type}</div>
+                    <Help>
+                      {fmtDate(t.createdAt)}
+                      {t.label ? ` · ${t.label}` : ""}
+                      {t.type === "activation" ? ` · ${t.method === "achievement" ? "업적으로 (이전 방식)" : `${t.amount.toLocaleString()}원 결제`} · 추가 포인트 +${won(t.depositDelta)}` : ""}
+                      {t.type === "deposit_refund" ? ` · ${t.amount.toLocaleString()}원` : ""}
+                      {t.type === "achievement" ? ` · +${won(t.amount)}` : ""}
+                      {t.type === "referral_fee_pending" ? ` · ${won(t.amount)}` : ""}
+                    </Help>
                   </div>
-                  <div className="mt-1 flex items-center justify-between text-[10px] text-[#9CA3C1]">
-                    <span>{formatDate(tx.createdAt)}</span>
-                    {tx.type === "spend" && tx.nonlinearResult && (
-                      <span className="rounded bg-[#3B4CCA]/10 px-1.5 py-0.5 text-[#3B4CCA]">
-                        {tx.nonlinearResult.rate || 120}%
-                      </span>
-                    )}
+                  <div className="shrink-0 text-right">
+                    <div className="text-base font-black" style={{ color: delta > 0 ? "var(--success)" : delta < 0 ? "var(--danger)" : "var(--text-muted)" }}>
+                      {delta > 0 ? "+" : delta < 0 ? "−" : ""}{won(Math.abs(delta))}
+                    </div>
+                    {supplier && <Help>업체 적립금</Help>}
                   </div>
-                </div>
+                </li>
               );
             })}
-          </div>
-        )}
-      </div>
-
-      <Navbar />
-    </div>
+          </ul>
+        </Card>
+      )}
+    </PageShell>
   );
 }

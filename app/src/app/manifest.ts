@@ -2,9 +2,9 @@ import type { MetadataRoute } from "next";
 
 export default function manifest(): MetadataRoute.Manifest {
   return {
-    name: "다랜드 - 쓸수록 쌓이는 120%",
+    name: "다랜드 - 100만원으로 120만원어치",
     short_name: "다랜드",
-    description: "비선형공식 기반 리워드 플랫폼",
+    description: "100만원으로 120만원어치 장보기",
     start_url: "/dashboard",
     scope: "/",
     display: "standalone",

@@ -6,9 +6,8 @@ import { usePathname } from "next/navigation";
 import { useAuth } from "@/contexts/AuthContext";
 import Icon from "@/components/Icon";
 import { NAV_ITEMS } from "@/lib/nav-items";
-import { db, isConfigured } from "@/lib/firebase";
-import { doc, getDoc } from "firebase/firestore";
-import { getBalance as getDemoBalance } from "@/lib/demo-store";
+import { market } from "@/lib/market-client";
+import type { MeView } from "@/lib/market-core";
 
 /**
  * PC(데스크톱) 전용 좌측 사이드바 — lg 이상에서만 표시.
@@ -23,20 +22,21 @@ export default function DesktopSidebar() {
   useEffect(() => {
     if (!user) return;
     let cancelled = false;
-    if (!isConfigured || !db) {
-      setBalance(getDemoBalance(user));
-      setIsAdmin(false);
-      return;
-    }
-    getDoc(doc(db, "users", user.uid))
-      .then((snap) => {
-        if (cancelled || !snap.exists()) return;
-        setBalance(snap.data().totalPoints || 0);
-        if (snap.data().role === "admin") setIsAdmin(true);
-      })
-      .catch(() => {});
+    // 잔액은 연산 모듈에서 읽고, 충전·구매 뒤에는 화면이 보내는 신호(daland-balance)로 다시 읽는다
+    const load = () => {
+      market<MeView>(user, "me")
+        .then((me) => {
+          if (cancelled) return;
+          setBalance(me.balance);
+          setIsAdmin(me.isAdmin);
+        })
+        .catch(() => {});
+    };
+    load();
+    window.addEventListener("daland-balance", load);
     return () => {
       cancelled = true;
+      window.removeEventListener("daland-balance", load);
     };
   }, [user]);
 
@@ -54,13 +54,13 @@ export default function DesktopSidebar() {
         <span className="flex h-9 w-9 items-center justify-center rounded-lg bg-[#3B4CCA] text-lg font-black text-white">D</span>
         <div>
           <div className="text-lg font-black text-[#3B4CCA]">DaLand</div>
-          <div className="text-[10px] text-[#6B7394]">다랜드 결제 플랫폼</div>
+          <div className="text-xs text-[#6B7394]">다랜드 결제 플랫폼</div>
         </div>
       </Link>
 
       {/* MY BALANCE */}
       <div className="m-4 rounded-2xl bg-gradient-to-br from-[#3B4CCA] to-[#2D3A8C] p-4 text-white">
-        <div className="text-[11px] text-white/70">MY BALANCE · 보유 포인트</div>
+        <div className="text-xs text-white/70">MY BALANCE · 보유 포인트</div>
         <div className="mt-1 text-2xl font-black">
           {balance === null ? "—" : balance.toLocaleString()}P
         </div>
@@ -68,7 +68,7 @@ export default function DesktopSidebar() {
           href="/deposit"
           className="mt-3 flex items-center justify-center gap-1 rounded-lg bg-white/15 py-2 text-xs font-bold text-white transition-colors hover:bg-white/25"
         >
-          <Icon name="add_circle" size={16} /> 충전/입금
+          <Icon name="add_circle" size={16} /> 120 장보기
         </Link>
       </div>
 
@@ -89,7 +89,7 @@ export default function DesktopSidebar() {
                 <Icon name={item.icon} size={20} filled={active} className={active ? "text-[#3B4CCA]" : "text-[#6B7394]"} />
                 <span className={`text-sm ${active ? "font-bold text-[#3B4CCA]" : "text-[#1A1F36]"}`}>{item.label}</span>
                 {item.badge && (
-                  <span className="ml-auto rounded-full bg-amber-500/15 px-1.5 py-0.5 text-[9px] font-bold text-amber-700">
+                  <span className="ml-auto rounded-full bg-amber-500/15 px-1.5 py-0.5 text-xs font-bold text-amber-700">
                     {item.badge}
                   </span>
                 )}
@@ -99,10 +99,10 @@ export default function DesktopSidebar() {
         </div>
       </nav>
 
-      {/* 리워드 광고 프로모 */}
-      <Link href="/advertiser" className="mx-4 mb-2 block rounded-2xl border border-[#FFB800]/40 bg-[#FFB800]/8 p-3">
-        <div className="text-xs font-bold text-[#1A1F36]">🎁 다랜드 리워드 광고</div>
-        <div className="mt-0.5 text-[11px] text-[#6B7394]">보상받고 혜택 누리세요!</div>
+      {/* 모델 안내 */}
+      <Link href="/business-model" className="mx-4 mb-2 block rounded-2xl border border-[#FFB800]/40 bg-[#FFB800]/8 p-3">
+        <div className="text-sm font-bold text-[#1A1F36]">100만원으로 120만원어치</div>
+        <div className="mt-0.5 text-xs text-[#6B7394]">다랜드 비즈니스 모델 보기</div>
       </Link>
 
       {/* 로그아웃 */}

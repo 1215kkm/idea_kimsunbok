@@ -13,8 +13,8 @@ interface Body {
   betaConsent?: unknown;
 }
 
-// 베타 테스터에게 지급하는 가상 테스트 자금 (실 화폐 X, 시뮬레이션 전용)
-const BETA_INITIAL_FUNDS = 1_000_000;
+// 새 비즈니스 모델(lib/business-model.ts): 가입할 때 주는 포인트는 없다. 포인트는 충전으로만 생긴다.
+const BETA_INITIAL_FUNDS = 0;
 
 export async function POST(req: NextRequest) {
   try {
@@ -49,6 +49,7 @@ export async function POST(req: NextRequest) {
         totalPoints: BETA_INITIAL_FUNDS,
         isBetaTester: true,
         betaTestFunds: BETA_INITIAL_FUNDS,
+        depositTotal: 0,
         betaConsentAt: betaConsent ? FieldValue.serverTimestamp() : null,
         createdAt: FieldValue.serverTimestamp(),
       });

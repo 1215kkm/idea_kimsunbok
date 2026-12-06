@@ -11,9 +11,9 @@ import Icon from "@/components/Icon";
  */
 const QUICK_LINKS = [
   { href: "/dashboard", label: "홈" },
-  { href: "/stores", label: "지출등록" },
-  { href: "/engine", label: "이용안내" },
-  { href: "/advertiser", label: "광고주" },
+  { href: "/deposit", label: "120 장보기" },
+  { href: "/stores", label: "쇼핑" },
+  { href: "/business-model", label: "비즈니스 모델" },
 ];
 
 export default function DesktopHeader() {

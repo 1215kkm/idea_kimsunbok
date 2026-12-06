@@ -93,7 +93,7 @@ export default function FeedbackButton() {
                   value={text}
                   onChange={(e) => setText(e.target.value)}
                   rows={6}
-                  placeholder="예) 지출 등록 후 포인트 계산이 직관적이지 않아요. 120%가 어떻게 나오는지 설명이 더 있으면 좋겠어요."
+                  placeholder="예) 종목별 한도가 어떻게 정해지는지 설명이 더 있으면 좋겠어요."
                   className="w-full rounded-xl border border-[#E8EAF0] bg-white px-3 py-2 text-sm placeholder-[#9CA3C1] outline-none focus:border-[#3B4CCA]"
                 />
                 <div className="mt-3 flex gap-2">

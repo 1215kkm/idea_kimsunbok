@@ -29,11 +29,13 @@ export async function GET(req: NextRequest) {
     await requireAdmin(req);
     const db = adminDb();
 
-    const usersSnap = await db.collection("users").select("totalPoints", "lockedPoints", "betaTestFunds").get();
+    const usersSnap = await db.collection("users").select("totalPoints", "lockedPoints", "betaTestFunds", "supplierPoints", "depositPoints").get();
     let totalPoints = 0;
     let lockedPoints = 0;
     let betaInitialFunds = 0;
     let negativeLocked = 0;
+    let supplierPoints = 0; // 업체 적립금 (새 모델)
+    let depositPoints = 0; // 보증금 (버전 3)
     usersSnap.forEach((d) => {
       const u = d.data();
       totalPoints += num(u.totalPoints);
@@ -41,11 +43,13 @@ export async function GET(req: NextRequest) {
       lockedPoints += locked;
       if (locked < 0) negativeLocked += 1;
       betaInitialFunds += num(u.betaTestFunds);
+      supplierPoints += num(u.supplierPoints);
+      depositPoints += num(u.depositPoints);
     });
 
     const txSnap = await db
       .collection("transactions")
-      .select("type", "amount", "totalAccumulation", "source", "lockedDelta")
+      .select("type", "amount", "totalAccumulation", "source", "lockedDelta", "totalDelta", "supplierDelta", "depositDelta")
       .get();
 
     const byType: Record<string, { count: number; amount: number; totalDelta: number; lockedDelta: number }> = {};
@@ -57,11 +61,18 @@ export async function GET(req: NextRequest) {
       b.lockedDelta += lockedDelta;
     };
 
+    let supplierDeltaSum = 0;
     txSnap.forEach((d) => {
       const t = d.data();
       const type = typeof t.type === "string" ? t.type : "";
       const amount = num(t.amount);
       const acc = num(t.totalAccumulation);
+      // 새 모델(lib/market-core)의 기록은 변화량을 직접 들고 있다: totalDelta(회원 잔액) · supplierDelta(업체 적립금)
+      if (typeof t.totalDelta === "number") {
+        bump(type || "v2", amount, t.totalDelta, 0);
+        supplierDeltaSum += num(t.supplierDelta) + num(t.depositDelta);
+        return;
+      }
       switch (type) {
         case "deposit":
           bump("deposit", amount, amount, 0);
@@ -104,8 +115,8 @@ export async function GET(req: NextRequest) {
     const betaAdjustment =
       (byType.beta_adjust_invitee?.totalDelta || 0) + (byType.beta_adjust_advertiser?.totalDelta || 0);
 
-    const left = totalPoints + lockedPoints;
-    const right = sumTotalDelta + sumLockedDelta + betaInitialFunds;
+    const left = totalPoints + lockedPoints + supplierPoints + depositPoints;
+    const right = sumTotalDelta + sumLockedDelta + betaInitialFunds + supplierDeltaSum;
     const rewardNet =
       (byType.reward_lock?.totalDelta || 0) +
       (byType.reward_lock?.lockedDelta || 0) +
@@ -117,8 +128,8 @@ export async function GET(req: NextRequest) {
     return jsonOk({
       ok: true,
       generatedAt: Date.now(),
-      left: { totalPoints, lockedPoints, sum: left, userCount: usersSnap.size },
-      right: { transactionsTotalDelta: sumTotalDelta, transactionsLockedDelta: sumLockedDelta, betaInitialFunds, sum: right },
+      left: { totalPoints, lockedPoints, supplierPoints, depositPoints, sum: left, userCount: usersSnap.size },
+      right: { transactionsTotalDelta: sumTotalDelta, transactionsLockedDelta: sumLockedDelta, betaInitialFunds, supplierDelta: supplierDeltaSum, sum: right },
       diff: left - right,
       byType,
       betaAdjustment,
