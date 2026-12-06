@@ -11,6 +11,7 @@ node_modules/
 
 # 로컬 전용 시안·캡처 (레포에 넣지 않음)
 .pt-images/
+의뢰자-기록/
 9월5일 리워드/
 .ai-team/
 .claude/worktrees/

@@ -6,8 +6,8 @@ import ClientLayout from "@/components/ClientLayout";
 import ServiceWorkerRegister from "@/components/ServiceWorkerRegister";
 
 export const metadata: Metadata = {
-  title: "다랜드 - 쓸수록 쌓이는 120%",
-  description: "비선형공식 기반 리워드 플랫폼",
+  title: "다랜드 - 100만원으로 120만원어치",
+  description: "100만원으로 120만원어치 장보기",
   applicationName: "다랜드",
   appleWebApp: {
     capable: true,

@@ -164,3 +164,6 @@ body {
 ::-webkit-scrollbar { width: 4px; }
 ::-webkit-scrollbar-track { background: transparent; }
 ::-webkit-scrollbar-thumb { background: var(--scrollbar-thumb); border-radius: 4px; }
+
+/* 목록 줄 사이 구분선 (밝은·어두운 화면 모두 테마 색) */
+.dl-list > li + li { border-top: 1px solid var(--card-border); }

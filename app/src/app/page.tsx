@@ -5,24 +5,17 @@ import { useAuth } from "@/contexts/AuthContext";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useEffect, Suspense } from "react";
 import Link from "next/link";
-import { apiGet, ApiClientError } from "@/lib/api-client";
 import Icon from "@/components/Icon";
 import { formatBizNumber, parseBusinessInfo, type BusinessInfo } from "@/lib/business";
-
-interface InviteInfo {
-  code: string;
-  tierId: string;
-  amount: number;
-  label: string;
-}
 
 function LoginPageInner() {
   const { user, loading, signIn, signUp, demoSignIn, isDemo } = useAuth();
   const router = useRouter();
   const searchParams = useSearchParams();
-  // 공유 링크는 /?code=XXXX (리워드광고 공유 팩). 구 /?invite=XXXX 도 그대로 읽는다.
-  const inviteCode = (searchParams.get("code") || searchParams.get("invite") || "").trim().toUpperCase() || null;
-  const [isSignUp, setIsSignUp] = useState(!!inviteCode);
+  // 파트너가 보내는 링크: /?code=추천코드
+  const linkCode = (searchParams.get("code") || searchParams.get("invite") || "").trim().toUpperCase();
+  const [isSignUp, setIsSignUp] = useState(!!linkCode);
+  const [referralCode, setReferralCode] = useState(linkCode);
   const [name, setName] = useState("");
   const [memberType, setMemberType] = useState<"personal" | "business">("personal");
   const [companyName, setCompanyName] = useState("");
@@ -38,33 +31,6 @@ function LoginPageInner() {
   // 가입은 성공했지만 리워드 지급이 보류된 경우 — 에러(빨강)가 아니라 안내(info)
   const [notice, setNotice] = useState("");
   const [submitting, setSubmitting] = useState(false);
-  const [inviteInfo, setInviteInfo] = useState<InviteInfo | null>(null);
-  const [inviteInfoError, setInviteInfoError] = useState<string | null>(null);
-
-  // Look up invite code metadata from server (no client-trusted amount).
-  useEffect(() => {
-    if (!inviteCode || isDemo) return;
-    if (!/^[A-Z0-9]{8}$/.test(inviteCode)) {
-      setInviteInfoError("INVALID_FORMAT");
-      return;
-    }
-    let cancelled = false;
-    apiGet<{ ok: boolean } & InviteInfo>(
-      `/api/invite/info?code=${encodeURIComponent(inviteCode)}`,
-    )
-      .then((r) => {
-        if (!cancelled) setInviteInfo(r);
-      })
-      .catch((err) => {
-        if (cancelled) return;
-        if (err instanceof ApiClientError) setInviteInfoError(err.code);
-        else setInviteInfoError("INTERNAL");
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [inviteCode, isDemo]);
-
   useEffect(() => {
     if (!user) return;
     router.push("/dashboard");
@@ -112,26 +78,13 @@ function LoginPageInner() {
     setSubmitting(true);
     try {
       if (isSignUp) {
-        const result = await signUp(email, password, name.trim(), inviteCode, betaConsent, { memberType, business });
-        if (result.inviteError && inviteCode) {
-          if (result.inviteError === "SELF_INVITE")
-            setError("본인의 초대 코드는 사용할 수 없습니다.");
-          else if (result.inviteError === "ALREADY_REDEEMED")
-            setError("이미 초대 코드를 사용하셨습니다.");
-          else if (result.inviteError === "NOT_FOUND")
-            setError("유효하지 않은 초대 코드입니다.");
-          else if (result.inviteError === "INACTIVE")
-            setError("만료된 초대 코드입니다.");
-          else if (result.inviteError === "EMAIL_NOT_VERIFIED")
-            setNotice("가입 완료. 이메일 인증을 마치면 홈 화면의 [리워드 받기]로 지급받을 수 있습니다.");
-          else if (result.inviteError === "DAILY_CAP_REACHED")
-            setNotice("가입 완료. 오늘 이 캠페인의 지급 한도에 도달해 내일 홈 화면에서 다시 받을 수 있습니다.");
-          else if (result.inviteError === "CAMPAIGN_NOT_ACTIVE" || result.inviteError === "BUDGET_EXHAUSTED")
-            setError("이 캠페인은 현재 지급이 중단되었습니다.");
-          else if (result.inviteError === "INVITE_DEPRECATED")
-            setError("구 초대 코드는 더 이상 지급되지 않습니다.");
-          // 가입 자체는 성공이므로 라우팅은 useEffect에서 진행
+        // 추천 코드는 홈 화면에서 등록한다 — 가입 직후 홈의 코드 칸에 미리 채워 둔다
+        try {
+          if (referralCode.trim()) localStorage.setItem("daland-referral-code", referralCode.trim());
+        } catch {
+          // 저장이 막힌 브라우저에서는 홈에서 직접 넣으면 된다
         }
+        await signUp(email, password, name.trim(), null, betaConsent, { memberType, business });
       } else {
         await signIn(email, password);
       }
@@ -156,46 +109,34 @@ function LoginPageInner() {
   };
 
   return (
-    <div className="flex min-h-screen flex-col items-center justify-center px-6">
-      {/* 로고 */}
-      <div className="mb-2 text-sm tracking-widest dark-text-muted text-[#6B7394]">비선형공식 리워드 플랫폼</div>
-      <h1 className="mb-1 text-[#3B4CCA] text-5xl font-black">
-        다랜드
-      </h1>
-      <p className="mb-6 text-sm dark-text-muted text-[#6B7394]">쓸수록 쌓이는 120%의 마법</p>
+    <div className="flex min-h-screen flex-col items-center px-6 pb-12 pt-16 [justify-content:safe_center]">
+      {/* 로고와 핵심 문구 */}
+      <div className="mb-1 text-sm font-bold tracking-widest dark-text-muted text-[#6B7394]">100만원으로 120만원어치 · 다랜드</div>
+      <h1 className="text-5xl font-black text-[#3B4CCA]">다랜드</h1>
+      <p className="mt-3 text-center text-3xl font-black leading-10 text-[#1A1F36]" style={{ color: "var(--foreground)" }}>
+        100만원으로 120만원어치
+      </p>
+      <p className="mt-1 text-center text-base font-bold leading-6 text-[#3B4CCA]">계약 업체의 상품을 포인트로 삽니다</p>
 
-      {/* 초대 코드 배너 */}
-      {inviteCode && !inviteInfoError && (
-        <div className="mb-4 w-full max-w-sm rounded-xl border border-[#10B981]/30 bg-[#10B981]/5 px-4 py-3 text-xs leading-relaxed text-[#6B7394]">
-          <div className="mb-1 font-bold text-[#10B981]">🎁 가입 코드 적용됨 · {inviteCode}</div>
-          {inviteInfo ? (
-            <p>
-              가입 후 이메일 인증을 마치면 광고주 예산에서{" "}
-              <strong className="text-[#1A1F36]">{inviteInfo.amount.toLocaleString()}P</strong>가
-              지급됩니다.
-            </p>
-          ) : (
-            <p>가입 후 이메일 인증을 마치면 광고주 예산에서 리워드가 지급됩니다.</p>
-          )}
-        </div>
-      )}
-
-      {inviteCode && inviteInfoError && (
-        <div className="mb-4 w-full max-w-sm rounded-xl border border-[#EF4444]/30 bg-[#EF4444]/5 px-4 py-3 text-xs leading-relaxed text-[#EF4444]">
-          {inviteInfoError === "NOT_FOUND" && "유효하지 않은 가입 코드입니다."}
-          {inviteInfoError === "INACTIVE" && "이 코드는 현재 지급이 중단되었습니다."}
-          {(inviteInfoError === "INVALID_INPUT" || inviteInfoError === "INVALID_FORMAT") &&
-            "가입 코드 형식이 올바르지 않습니다."}
-          {inviteInfoError === "INTERNAL" && "가입 코드 정보를 불러오지 못했습니다."}
-        </div>
-      )}
+      <ul className="my-5 grid w-full max-w-sm grid-cols-3 gap-2 text-center">
+        {[
+          ["120만원어치", "100만원 결제"],
+          ["6종목", "생활 품목"],
+          ["계약 업체", "상품·서비스"],
+        ].map(([big, small]) => (
+          <li key={big} className="rounded-xl border px-2 py-3" style={{ background: "var(--card-bg)", borderColor: "var(--card-border)" }}>
+            <div className="text-lg font-black leading-6 text-[#3B4CCA]">{big}</div>
+            <div className="mt-0.5 text-xs leading-4" style={{ color: "var(--text-muted)" }}>{small}</div>
+          </li>
+        ))}
+      </ul>
+      <Link href="/business-model" className="mb-5 text-sm font-bold text-[#3B4CCA] underline">어떻게 되는지 보기</Link>
 
       {/* 베타 시연 안내 (회원가입 모드일 때) */}
       {isSignUp && !isDemo && (
         <div className="mb-4 w-full max-w-sm rounded-xl border border-amber-500/30 bg-amber-50 px-4 py-3 text-xs leading-relaxed text-[#6B7394]">
           <div className="mb-1 font-bold text-amber-700">🧪 폐쇄 베타 시연</div>
-          <p>본 앱은 <strong className="text-[#1A1F36]">시연/연구용 베타</strong>입니다. 가입 시 <strong className="text-[#3B4CCA]">테스트 자금 1,000,000P</strong>가 가상으로 지급됩니다.</p>
-          <p className="mt-1">출금 요청은 <strong className="text-[#1A1F36]">실제 송금되지 않으며</strong>, 모든 포인트는 시뮬레이션입니다.</p>
+          <p>본 앱은 <strong className="text-[#1A1F36]">시연/연구용 베타</strong>입니다. 충전은 실제 결제 없이 숫자만 올라가고, 모든 포인트는 시뮬레이션입니다.</p>
         </div>
       )}
 
@@ -203,7 +144,7 @@ function LoginPageInner() {
       {isDemo && (
         <div className="mb-6 w-full max-w-sm rounded-xl border border-[#3B4CCA]/20 bg-[#3B4CCA]/5 px-4 py-3 text-xs leading-relaxed text-[#6B7394]">
           <div className="mb-1 font-bold text-[#3B4CCA]">🧪 베타 체험 모드</div>
-          <p>입력하신 이메일로 가입 후, 거래내역과 적립 포인트가 <strong className="text-[#1A1F36]">이 브라우저에만 저장</strong>됩니다.</p>
+          <p>입력하신 이메일로 가입하면 충전·주문 내역이 <strong className="text-[#1A1F36]">이 브라우저에만 저장</strong>됩니다.</p>
           <p className="mt-1">같은 이메일로 다시 로그인하면 내역을 이어볼 수 있습니다.</p>
         </div>
       )}
@@ -273,6 +214,21 @@ function LoginPageInner() {
         />
 
         {isSignUp && (
+          <div>
+            <input
+              type="text"
+              placeholder="추천 코드 (비즈니스 파트너에게 받은 코드)"
+              aria-label="추천 코드"
+              value={referralCode}
+              onChange={(e) => setReferralCode(e.target.value.toUpperCase())}
+              maxLength={12}
+              className="dark-input w-full rounded-xl border border-[#E8EAF0] bg-white px-4 py-3.5 text-sm placeholder-[#9CA3C1] outline-none focus:border-[#3B4CCA]"
+            />
+            <p className="mt-1 text-xs leading-5" style={{ color: "var(--text-muted)" }}>지금은 추천받은 분만 120 장보기를 시작할 수 있습니다. 코드는 가입 뒤 홈에서도 넣을 수 있습니다.</p>
+          </div>
+        )}
+
+        {isSignUp && (
           <div className="space-y-2.5 rounded-xl border border-[#E8EAF0] bg-[#F7F8FC] p-3">
             {/* 전체 동의 */}
             <label className="flex items-center gap-2 border-b border-[#E8EAF0] pb-2.5 text-sm font-bold text-[#1A1F36] cursor-pointer select-none">
@@ -294,7 +250,7 @@ function LoginPageInner() {
                 <input type="checkbox" checked={agreeTerms} onChange={(e) => setAgreeTerms(e.target.checked)} className="h-4 w-4 shrink-0 cursor-pointer accent-[#3B4CCA]" />
                 <span>이용약관 동의 <span className="text-[#EF4444]">(필수)</span></span>
               </label>
-              <Link href="/terms" className="text-[10px] text-[#6B7394] underline hover:text-[#3B4CCA]">보기</Link>
+              <Link href="/terms" className="text-xs text-[#6B7394] underline hover:text-[#3B4CCA]">보기</Link>
             </div>
 
             {/* 개인정보 (필수) */}
@@ -303,7 +259,7 @@ function LoginPageInner() {
                 <input type="checkbox" checked={agreePrivacy} onChange={(e) => setAgreePrivacy(e.target.checked)} className="h-4 w-4 shrink-0 cursor-pointer accent-[#3B4CCA]" />
                 <span>개인정보 수집·이용 동의 <span className="text-[#EF4444]">(필수)</span></span>
               </label>
-              <Link href="/privacy" className="text-[10px] text-[#6B7394] underline hover:text-[#3B4CCA]">보기</Link>
+              <Link href="/privacy" className="text-xs text-[#6B7394] underline hover:text-[#3B4CCA]">보기</Link>
             </div>
 
             {/* 베타 시연 (필수) */}

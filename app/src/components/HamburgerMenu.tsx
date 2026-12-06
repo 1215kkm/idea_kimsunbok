@@ -74,7 +74,7 @@ export default function HamburgerMenu() {
             다랜드
           </div>
           <div className="mt-1 text-xs" style={{ color: "var(--text-muted)" }}>
-            쓸수록 쌓이는 120%
+            100만원으로 120만원어치
           </div>
         </div>
 
@@ -106,7 +106,7 @@ export default function HamburgerMenu() {
                   <div className="flex items-center gap-1.5">
                     <span className="text-sm font-bold">{item.label}</span>
                     {item.badge && (
-                      <span className="rounded-full bg-amber-500/15 px-1.5 py-0.5 text-[9px] font-bold text-amber-700">
+                      <span className="rounded-full bg-amber-500/15 px-1.5 py-0.5 text-xs font-bold text-amber-700">
                         {item.badge}
                       </span>
                     )}

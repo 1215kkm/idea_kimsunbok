@@ -1,150 +1,176 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
-import { useAdmin } from "@/components/admin/AdminContext";
-import { errorMessage, getSettings, setSplitMode, type SplitMode } from "@/lib/admin-data";
-import { resetDemoData } from "@/lib/demo-store";
-import { ConfirmModal } from "@/components/admin/Modal";
-import { fmt, fmtDateTime } from "@/lib/admin-format";
-import { ADVERTISER_MIN_DEPOSIT, DEFAULT_DAILY_CAP, MAX_HEADCOUNT, REWARD_UNIT_AMOUNTS } from "@/lib/reward-ledger";
+import { useState } from "react";
 import PageHeader from "@/components/admin/PageHeader";
 import AdminIcon from "@/components/admin/AdminIcon";
-import { useToast } from "@/components/admin/Toast";
+import { LoadingCard, useAdminHome } from "@/components/admin/useAdminHome";
+import { STOCKOUT_COMP_PERCENT } from "@/lib/business-model";
+import Legacy from "./Legacy";
 
-/** 설정 (P0-6 이관): 분배 모드 auto/manual 그대로. 나머지는 코드 상수 표시 (P1-8 에서 편집 가능). */
+/** 설정 — 지금 규칙의 스위치 세 개를 한곳에. 옛 설정(분배 모드 · 리워드광고 상수)은 아래 「옛 기능」 묶음. */
 export default function AdminSettingsPage() {
-  const { mode } = useAdmin();
-  const toast = useToast();
-  const [splitMode, setMode] = useState<SplitMode | null>(null);
-  const [limit, setLimit] = useState<number>(1_000_000_000);
-  const [updatedAt, setUpdatedAt] = useState<number | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [resetOpen, setResetOpen] = useState(false);
-
-  const load = useCallback(async () => {
-    setError(null);
-    try {
-      const s = await getSettings();
-      setMode(s.splitMode);
-      setLimit(s.splitAutoLimit);
-      setUpdatedAt(s.updatedAt);
-    } catch (err) {
-      setError(errorMessage(err, "설정 조회 실패"));
-      console.error("[admin/settings]", err);
-      setMode("auto");
-    }
-  }, []);
-
-  useEffect(() => {
-    load();
-  }, [load]);
-
-  const change = async (next: SplitMode) => {
-    if (next === splitMode || busy) return;
-    setBusy(true);
-    setError(null);
-    try {
-      await setSplitMode(next);
-      setMode(next);
-      setUpdatedAt(Date.now());
-      toast(`분배 모드 → ${next === "auto" ? "자동" : "수동"}`);
-    } catch (err) {
-      const msg = errorMessage(err, "분배 모드 변경 실패");
-      setError(msg);
-      toast(msg, true);
-      console.error("[admin/settings] split mode failed", err);
-    } finally {
-      setBusy(false);
-    }
-  };
+  const { home, run, busy, messages } = useAdminHome();
+  const [offDate, setOffDate] = useState("");
+  const [draft, setDraft] = useState<Record<string, string>>({});
+  const st = home?.settings;
+  // 입력 칸: 고치기 전에는 저장된 값을 보여 준다
+  const val = (k: "contactPhone" | "contactKakao" | "notifyEmail" | "notifyTelegram" | "bankAccount" | "adDefaultShare") => draft[k] ?? (st ? String(st[k]) : "");
+  const set = (k: string, v: string) => setDraft((d) => ({ ...d, [k]: v }));
+  const cfg = (key: string, patch: Record<string, unknown>, ok: string) => run(key, "setConfig", { patch }, ok).then(() => setDraft({}));
+  const two = (on: boolean, onLabel: string, offLabel: string, toOn: () => void, toOff: () => void) => (
+    <div className="ad-toggle-grid">
+      <button type="button" aria-pressed={on} className={`ad-toggle ${on ? "on-success" : ""}`.trim()} disabled={!!busy} onClick={() => !on && toOn()}>{onLabel}{on ? " (지금)" : ""}</button>
+      <button type="button" aria-pressed={!on} className={`ad-toggle ${!on ? "on-warning" : ""}`.trim()} disabled={!!busy} onClick={() => on && toOff()}>{offLabel}{!on ? " (지금)" : ""}</button>
+    </div>
+  );
 
   return (
     <>
-      <PageHeader title="설정" sub="분배 모드 · 리워드 상수 · 관리자 접근" />
+      <PageHeader title="설정" sub="지금 규칙의 스위치 · 옛 기능" />
+      {messages}
+      {!home ? <LoadingCard /> : (
+        <>
+          <div className="ad-grid-2-1">
+            <div className="ad-card">
+              <div className="ad-card-head">
+                <div className="ad-tile"><AdminIcon name="settings" /></div>
+                <h2>재고 없음 차감</h2>
+              </div>
+              <p className="ad-muted" style={{ marginTop: 0 }}>
+                주문 뒤 업체가 재고가 없다고 하면 고객에게 상품값을 돌려줍니다. 켜 두면 주문 금액의 {STOCKOUT_COMP_PERCENT}%를 업체 적립금에서 빼서 고객에게 더 줍니다.
+              </p>
+              <div className="ad-toggle-grid">
+                <button type="button" aria-pressed={home.settings.stockoutPenaltyEnabled} className={`ad-toggle ${home.settings.stockoutPenaltyEnabled ? "on-success" : ""}`.trim()} disabled={!!busy}
+                  onClick={() => !home.settings.stockoutPenaltyEnabled && run("pen", "setSetting", { key: "stockoutPenaltyEnabled", value: true }, "재고 없음 차감을 켰습니다.")}>
+                  켜기{home.settings.stockoutPenaltyEnabled ? " (지금)" : ""}
+                </button>
+                <button type="button" aria-pressed={!home.settings.stockoutPenaltyEnabled} className={`ad-toggle ${!home.settings.stockoutPenaltyEnabled ? "on-warning" : ""}`.trim()} disabled={!!busy}
+                  onClick={() => home.settings.stockoutPenaltyEnabled && run("pen", "setSetting", { key: "stockoutPenaltyEnabled", value: false }, "재고 없음 차감을 껐습니다. 환급만 합니다.")}>
+                  끄기{!home.settings.stockoutPenaltyEnabled ? " (지금)" : ""}
+                </button>
+              </div>
+            </div>
 
-      {error && (
-        <div className="ad-callout error" style={{ marginTop: 0, marginBottom: "var(--ad-sp-lg)" }}>
-          <AdminIcon name="alert" />
-          <div>{error}</div>
-        </div>
+            <div className="ad-card">
+              <div className="ad-card-head">
+                <div className="ad-tile"><AdminIcon name="users" /></div>
+                <h2>파트너 추천 필수</h2>
+              </div>
+              <p className="ad-muted" style={{ marginTop: 0 }}>켜 두면 추천 코드를 넣은 회원만 120 장보기를 시작할 수 있습니다 (초기 기간).</p>
+              <div className="ad-toggle-grid">
+                <button type="button" aria-pressed={home.settings.requirePartnerReferral} className={`ad-toggle ${home.settings.requirePartnerReferral ? "on-success" : ""}`.trim()} disabled={!!busy}
+                  onClick={() => !home.settings.requirePartnerReferral && run("ref", "setSetting", { key: "requirePartnerReferral", value: true }, "추천 필수를 켰습니다.")}>
+                  켜기{home.settings.requirePartnerReferral ? " (지금)" : ""}
+                </button>
+                <button type="button" aria-pressed={!home.settings.requirePartnerReferral} className={`ad-toggle ${!home.settings.requirePartnerReferral ? "on-warning" : ""}`.trim()} disabled={!!busy}
+                  onClick={() => home.settings.requirePartnerReferral && run("ref", "setSetting", { key: "requirePartnerReferral", value: false }, "추천 필수를 껐습니다. 누구나 120 장보기를 시작할 수 있습니다.")}>
+                  끄기{!home.settings.requirePartnerReferral ? " (지금)" : ""}
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div className="ad-grid-2-1">
+            <div className="ad-card">
+              <div className="ad-card-head">
+                <div className="ad-tile"><AdminIcon name="settings" /></div>
+                <h2>소개 감사 포인트 돈으로 받기</h2>
+              </div>
+              <p className="ad-muted" style={{ marginTop: 0 }}>
+                꺼져 있으면 소개 감사 포인트는 상품 구매에만 씁니다. 켜면 회원이 낸 돈 안에서 소개 감사 포인트를 세금계산서(부가세 포함 금액 = 포인트) 또는 부가세·원천징수 3.3%를 뺀 금액으로 받을 수 있습니다.
+                끌 때는 날짜를 정하고, 그날까지 소개자 화면에 미리 안내가 뜹니다.
+              </p>
+              {(() => {
+                const st = home.settings;
+                const closing = st.adCashEnabled && st.adCashOffAt !== null && st.adCashOffAt > Date.now();
+                const open = st.adCashEnabled && (st.adCashOffAt === null || st.adCashOffAt > Date.now());
+                return (
+                  <>
+                    <div className="ad-toggle-grid">
+                      <button type="button" aria-pressed={open && !closing} className={`ad-toggle ${open && !closing ? "on-success" : ""}`.trim()} disabled={!!busy}
+                        onClick={() => (!open || closing) && run("adcash", "setAdCash", { on: true }, "소개 감사 포인트를 돈으로 받을 수 있게 켰습니다.")}>
+                        켜기{open && !closing ? " (지금)" : ""}
+                      </button>
+                      <button type="button" aria-pressed={!open || closing} className={`ad-toggle ${!open || closing ? "on-warning" : ""}`.trim()} disabled={!!busy || !open || closing || !offDate}
+                        onClick={() => run("adcash", "setAdCash", { on: false, offAt: new Date(`${offDate}T00:00:00`).getTime() }, `${offDate}부터 꺼집니다. 그날까지 소개자 화면에 안내가 뜹니다.`)}>
+                        {closing ? `${new Date(st.adCashOffAt as number).toLocaleDateString("ko-KR")}부터 꺼짐` : !open ? "꺼짐 (지금)" : "이 날짜부터 끄기"}
+                      </button>
+                    </div>
+                    {open && !closing && (
+                      <div className="ad-field" style={{ marginTop: 10 }}>
+                        <label htmlFor="adcash-off">끄는 날짜 (내일 이후)</label>
+                        <input id="adcash-off" type="date" className="ad-input" value={offDate} onChange={(e) => setOffDate(e.target.value)} />
+                      </div>
+                    )}
+                  </>
+                );
+              })()}
+            </div>
+          </div>
+          <div className="ad-grid-2-1">
+            <div className="ad-card">
+              <div className="ad-card-head">
+                <div className="ad-tile"><AdminIcon name="megaphone" /></div>
+                <h2>결제 문의 방식</h2>
+              </div>
+              <p className="ad-muted" style={{ marginTop: 0 }}>결제창에서 회원이 문의하는 길을 고릅니다. 「문의 칸」은 회원이 글을 남기면 관리자 결제 메뉴에 쌓이고, 「전화 · 카카오톡」은 결제창에 번호와 채널을 보여 줍니다.</p>
+              {two(home.settings.contactMode === "form", "문의 칸으로 받기", "전화 · 카카오톡 보여 주기",
+                () => cfg("contact", { contactMode: "form" }, "결제창에 문의 칸을 보여 줍니다."),
+                () => cfg("contact", { contactMode: "direct", contactPhone: val("contactPhone"), contactKakao: val("contactKakao") }, "결제창에 전화번호와 카카오톡 채널을 보여 줍니다."))}
+              <div className="ad-field" style={{ marginTop: 10 }}><label htmlFor="cf-phone">문의 전화번호</label><input id="cf-phone" className="ad-input" maxLength={30} value={val("contactPhone")} onChange={(e) => set("contactPhone", e.target.value)} placeholder="예) 02-123-4567" /></div>
+              <div className="ad-field"><label htmlFor="cf-kakao">카카오톡 채널 주소</label><input id="cf-kakao" className="ad-input" maxLength={120} value={val("contactKakao")} onChange={(e) => set("contactKakao", e.target.value)} placeholder="예) https://pf.kakao.com/..." /></div>
+              <div className="ad-field"><label htmlFor="cf-mail">문의 알림을 받을 이메일</label><input id="cf-mail" className="ad-input" maxLength={80} value={val("notifyEmail")} onChange={(e) => set("notifyEmail", e.target.value)} placeholder="예) help@example.com" /></div>
+              <div className="ad-field"><label htmlFor="cf-tg">문의 알림을 받을 텔레그램 (채팅 ID)</label><input id="cf-tg" className="ad-input" maxLength={40} value={val("notifyTelegram")} onChange={(e) => set("notifyTelegram", e.target.value)} placeholder="예) 123456789" /></div>
+              <button type="button" className="ad-btn ad-btn-secondary" disabled={!!busy}
+                onClick={() => cfg("contact-save", { contactPhone: val("contactPhone"), contactKakao: val("contactKakao"), notifyEmail: val("notifyEmail"), notifyTelegram: val("notifyTelegram") }, "문의 연락처를 저장했습니다.")}>
+                연락처 저장
+              </button>
+              <div className="ad-card-foot">알림 받을 곳은 회원에게 보이지 않습니다. 이메일 · 텔레그램으로 실제 보내는 것은 서버에 보내는 열쇠(메일 서버 · 텔레그램 봇 토큰)를 넣은 뒤부터 됩니다. 그 전에는 결제 메뉴 옆 숫자로만 알 수 있습니다.</div>
+            </div>
+
+            <div className="ad-card">
+              <div className="ad-card-head">
+                <div className="ad-tile"><AdminIcon name="deposit" /></div>
+                <h2>계좌 입금 안내</h2>
+              </div>
+              <p className="ad-muted" style={{ marginTop: 0 }}>계좌 입금을 고른 회원에게 결제창에서 무엇을 보여 줄지 고릅니다.</p>
+              {two(home.settings.bankMode === "ask", "문의하면 안내", "계좌를 바로 보여 주기",
+                () => cfg("bank", { bankMode: "ask" }, "결제창에 「문의하시면 안내해 드립니다」를 보여 줍니다."),
+                () => cfg("bank", { bankMode: "show", bankAccount: val("bankAccount") }, "결제창에 입금 계좌를 보여 줍니다."))}
+              <div className="ad-field" style={{ marginTop: 10 }}><label htmlFor="cf-bank">입금 계좌 (은행 · 계좌번호 · 예금주)</label><input id="cf-bank" className="ad-input" maxLength={80} value={val("bankAccount")} onChange={(e) => set("bankAccount", e.target.value)} placeholder="예) 국민 123-45-678901 (주)다랜드" /></div>
+              <button type="button" className="ad-btn ad-btn-secondary" disabled={!!busy} onClick={() => cfg("bank-save", { bankAccount: val("bankAccount") }, "입금 계좌를 저장했습니다.")}>계좌 저장</button>
+            </div>
+          </div>
+
+          <div className="ad-grid-2-1">
+            <div className="ad-card">
+              <div className="ad-card-head">
+                <div className="ad-tile"><AdminIcon name="megaphone" /></div>
+                <h2>계약 업체 광고 — 두 길</h2>
+              </div>
+              <p className="ad-muted" style={{ marginTop: 0 }}>길 ① 광고 코드로 새로 가입한 회원에게 가입 포인트 (광고가 노출 · 판매 목표를 채운 뒤에 쓸 수 있음)</p>
+              {two(home.settings.adSignupTrack, "켜기", "끄기", () => cfg("ad1", { adSignupTrack: true }, "길 ①을 켰습니다."), () => cfg("ad1", { adSignupTrack: false }, "길 ①을 껐습니다. 광고 코드로 가입해도 가입 포인트가 생기지 않습니다."))}
+              <p className="ad-muted" style={{ marginBottom: 0 }}>길 ② 상품 공유 링크를 만든 회원에게, 그 링크로 들어온 구매 금액의 몇 %</p>
+              {two(home.settings.adBuyTrack, "켜기", "끄기", () => cfg("ad2", { adBuyTrack: true }, "길 ②를 켰습니다."), () => cfg("ad2", { adBuyTrack: false }, "길 ②를 껐습니다."))}
+            </div>
+
+            <div className="ad-card">
+              <div className="ad-card-head">
+                <div className="ad-tile"><AdminIcon name="scale" /></div>
+                <h2>광고비 가운데 회원 몫</h2>
+              </div>
+              <p className="ad-muted" style={{ marginTop: 0 }}>새 광고를 등록할 때의 처음 값입니다. 처음에는 100%(전액 회원에게), 정식으로 열면 80%로 바꿉니다. 광고마다 등록할 때 따로 적을 수도 있습니다.</p>
+              <div className="ad-field"><label htmlFor="cf-share">회원 몫 (%)</label><input id="cf-share" className="ad-input" inputMode="numeric" value={val("adDefaultShare")} onChange={(e) => set("adDefaultShare", e.target.value)} /></div>
+              <button type="button" className="ad-btn ad-btn-secondary" disabled={!!busy} onClick={() => cfg("share", { adDefaultShare: Number(val("adDefaultShare")) }, `회원 몫의 처음 값을 ${val("adDefaultShare")}%로 바꿨습니다.`)}>저장</button>
+              <div className="ad-card-foot">이미 등록한 광고의 몫은 바뀌지 않습니다.</div>
+            </div>
+          </div>
+        </>
       )}
 
-      <div className="ad-grid-2-1">
-        <div className="ad-card">
-          <div className="ad-card-head">
-            <div className="ad-tile"><AdminIcon name="settings" /></div>
-            <h2>분배 모드</h2>
-          </div>
-          <p className="ad-muted" style={{ marginTop: 0 }}>
-            소비자단계 <b style={{ color: "var(--foreground)" }}>{fmt(limit)}P 까지 자동</b> 분할 처리 · 초과 대량 거래는 수동 모드에서 관리자가 직접 관리 (의뢰자 확정)
-          </p>
-          <div className="ad-toggle-grid">
-            <button type="button" className={`ad-toggle ${splitMode === "auto" ? "on-success" : ""}`.trim()} disabled={busy || splitMode === null} onClick={() => change("auto")}>
-              자동 모드{splitMode === "auto" ? " (활성)" : ""}
-            </button>
-            <button type="button" className={`ad-toggle ${splitMode === "manual" ? "on-warning" : ""}`.trim()} disabled={busy || splitMode === null} onClick={() => change("manual")}>
-              수동 모드{splitMode === "manual" ? " (활성)" : ""}
-            </button>
-          </div>
-          <div className="ad-card-foot">
-            {splitMode === null ? "불러오는 중..." : `마지막 변경 ${updatedAt ? fmtDateTime(updatedAt) : "—"}`}
-            {mode === "demo" && " · 데모 모드: 이 브라우저에만 저장"}
-          </div>
-        </div>
-
-        <div className="ad-card">
-          <div className="ad-card-head">
-            <div className="ad-tile"><AdminIcon name="shield" /></div>
-            <h2>시스템 상태</h2>
-          </div>
-          <div className="ad-kv"><span className="k">Firebase 연동</span><span className="v" style={{ color: mode === "live" ? "var(--success)" : "var(--ad-warning)" }}>{mode === "live" ? "연결됨" : "데모 (미연결)"}</span></div>
-          <div className="ad-kv"><span className="k">비선형공식 엔진</span><span className="v" style={{ color: "var(--success)" }}>정상</span></div>
-          <div className="ad-kv"><span className="k">출금 승인 플로우</span><span className="v" style={{ color: "var(--success)" }}>활성</span></div>
-          <div className="ad-kv"><span className="k">리워드 원장 (에스크로)</span><span className="v" style={{ color: "var(--success)" }}>제로섬 · 감사 로그 기록</span></div>
-          {mode === "demo" && (
-            <>
-              <div className="ad-callout" style={{ marginTop: "var(--ad-sp-md)" }}>
-                <AdminIcon name="alert" />
-                <div>
-                  데모 데이터는 이 브라우저 localStorage 에만 있습니다. 이 버전 이전의 데모 출금·지급은 총량 검산에 집계되지 않아 차이가 날 수 있습니다 — 그럴 땐 초기화하세요.
-                </div>
-              </div>
-              <button type="button" className="ad-btn ad-btn-danger" style={{ width: "100%", marginTop: "var(--ad-sp-sm)" }} onClick={() => setResetOpen(true)}>
-                데모 데이터 초기화
-              </button>
-            </>
-          )}
-        </div>
-      </div>
-
-      <ConfirmModal
-        open={resetOpen}
-        title="데모 데이터 초기화"
-        message={"이 브라우저의 데모 잔액·거래·캠페인·지급내역을 모두 지우고 시드(캠페인 2건 · 지출 2건)로 되돌립니다.\n로그인 상태는 유지됩니다."}
-        confirmLabel="초기화"
-        danger
-        onConfirm={() => {
-          const n = resetDemoData();
-          setResetOpen(false);
-          toast(`데모 데이터 ${n}개 키 삭제 — 새로고침합니다`);
-          setTimeout(() => window.location.reload(), 600);
-        }}
-        onCancel={() => setResetOpen(false)}
-      />
-
-      <div className="ad-card">
-        <div className="ad-card-head">
-          <div className="ad-tile"><AdminIcon name="megaphone" /></div>
-          <h2>리워드광고 상수 <span className="ad-muted" style={{ fontWeight: 400 }}>(코드 고정 · 편집은 P1-8)</span></h2>
-        </div>
-        <div className="ad-kv"><span className="k">광고주 자격 하한 (확인된 입금 누적)</span><span className="v ad-num">{fmt(ADVERTISER_MIN_DEPOSIT)} P</span></div>
-        <div className="ad-kv"><span className="k">1인 리워드 프리셋</span><span className="v ad-num">{REWARD_UNIT_AMOUNTS.map((n) => fmt(n)).join(" / ")} P</span></div>
-        <div className="ad-kv"><span className="k">캠페인 모집 인원 범위</span><span className="v ad-num">1 ~ {fmt(MAX_HEADCOUNT)}명</span></div>
-        <div className="ad-kv"><span className="k">캠페인당 일일 지급 상한 기본값</span><span className="v ad-num">{DEFAULT_DAILY_CAP}명/일 (캠페인별 변경은 리워드광고 드로어)</span></div>
-        <div className="ad-kv"><span className="k">지급 조건 (P0)</span><span className="v">가입 + 이메일 인증 + 1인 1회 (uid · 구 초대 · 이메일 해시)</span></div>
-        <div className="ad-kv"><span className="k">관리자 이메일 allowlist</span><span className="v">서버 환경변수 ADMIN_EMAIL_ALLOWLIST (가입 시 role 부여)</span></div>
-      </div>
+      <h2 style={{ margin: "var(--ad-sp-lg) 0 var(--ad-sp-sm)", fontSize: "var(--ad-font-xl)" }}>옛 기능</h2>
+      <p className="ad-muted" style={{ marginTop: 0 }}>옛 방식(120% 적립 · 리워드 캠페인)의 설정입니다. 지금 규칙의 계산에는 쓰이지 않습니다.</p>
+      <Legacy />
     </>
   );
 }

@@ -1,376 +1,358 @@
 "use client";
 
-import { useAuth } from "@/contexts/AuthContext";
-import { useRouter } from "next/navigation";
-import { useEffect, useState } from "react";
-import { registerSpend, SpendError, type SpendOutcome } from "@/lib/spend-client";
-import { STORE_MODE_THRESHOLD, type StoreMode } from "@/lib/small-spend";
-import Navbar from "@/components/Navbar";
+import Link from "next/link";
+import { Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { useSearchParams } from "next/navigation";
+import { market, marketErrorMessage, won } from "@/lib/market-client";
+import type { ProductView, PublicAd } from "@/lib/market-core";
+import { CATEGORIES, SHARE_LINK_DAYS, isCategoryId } from "@/lib/business-model";
+import { SectionTitle, Card, Help, Loading, Notice, PageShell, btnLine, btnPrimary, useMe } from "@/components/Ui";
 
-// Web Audio API 신호음
-function playSignalSound() {
+const SHARE_KEY = "daland-share";
+const CART_KEY = "daland-cart";
+/** 공유 링크로 들어온 기록: 링크를 만든 회원의 코드와 링크에 적힌 상품 (7일 안) */
+function savedShare(): { code: string; productId: string } | null {
   try {
-    const ctx = new AudioContext();
-    const osc1 = ctx.createOscillator();
-    const gain1 = ctx.createGain();
-    osc1.connect(gain1);
-    gain1.connect(ctx.destination);
-    osc1.frequency.setValueAtTime(800, ctx.currentTime);
-    osc1.frequency.setValueAtTime(1200, ctx.currentTime + 0.1);
-    gain1.gain.setValueAtTime(0.3, ctx.currentTime);
-    gain1.gain.setValueAtTime(0, ctx.currentTime + 0.2);
-    osc1.start(ctx.currentTime);
-    osc1.stop(ctx.currentTime + 0.2);
-    const osc2 = ctx.createOscillator();
-    const gain2 = ctx.createGain();
-    osc2.connect(gain2);
-    gain2.connect(ctx.destination);
-    osc2.frequency.setValueAtTime(1400, ctx.currentTime + 0.25);
-    gain2.gain.setValueAtTime(0.3, ctx.currentTime + 0.25);
-    gain2.gain.setValueAtTime(0, ctx.currentTime + 0.5);
-    osc2.start(ctx.currentTime + 0.25);
-    osc2.stop(ctx.currentTime + 0.5);
-  } catch { /* AudioContext 미지원 */ }
+    const s = JSON.parse(localStorage.getItem(SHARE_KEY) || "null");
+    if (s && s.productId && Date.now() - s.at < SHARE_LINK_DAYS * 86_400_000) return { code: String(s.code), productId: String(s.productId) };
+  } catch { /* 무시 */ }
+  return null;
 }
 
-// TTS 음성 알림
-function speakAccumulation(category: string, amount: number, earned: number) {
-  if (typeof window === "undefined" || !window.speechSynthesis) return;
-  window.speechSynthesis.cancel();
-  const msg = new SpeechSynthesisUtterance(
-    `${category} ${amount.toLocaleString()}원에 ${earned.toLocaleString()}포인트, 120% 적립되었습니다.`
-  );
-  msg.lang = "ko-KR";
-  msg.rate = 1.1;
-  const voices = window.speechSynthesis.getVoices();
-  const koVoice = voices.find((v) => v.lang.startsWith("ko"));
-  if (koVoice) msg.voice = koVoice;
-  window.speechSynthesis.speak(msg);
-}
+function ShopInner() {
+  const { user, me, reload, error } = useMe();
+  const params = useSearchParams();
+  const initial = params.get("c");
+  const [cat, setCat] = useState<string>(isCategoryId(initial) ? initial : CATEGORIES[0].id);
+  const [products, setProducts] = useState<ProductView[] | null>(null);
+  const [qty, setQty] = useState<Record<string, number>>({});
+  const [confirmId, setConfirmId] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState<{ tone: "ok" | "error"; text: string } | null>(null);
+  const [ads, setAds] = useState<PublicAd[]>([]);
+  const [openId, setOpenId] = useState<string | null>(null);
+  const [copied, setCopied] = useState<string | null>(null);
+  const [cart, setCart] = useState<Record<string, number>>({});
+  const [cartAsk, setCartAsk] = useState(false);
 
-interface SpendCategory {
-  id: string;
-  name: string;
-  icon: string;
-  examples: string;
-}
+  // 장바구니는 이 기기에 남긴다
+  useEffect(() => {
+    try {
+      const c = JSON.parse(localStorage.getItem(CART_KEY) || "{}");
+      if (c && typeof c === "object") setCart(c);
+    } catch { /* 무시 */ }
+  }, []);
+  const saveCart = (c: Record<string, number>) => {
+    setCart(c);
+    setCartAsk(false);
+    try { localStorage.setItem(CART_KEY, JSON.stringify(c)); } catch { /* 무시 */ }
+  };
+  const sharedProduct = params.get("p");
+  const sharedBy = params.get("s");
+  const jumped = useRef(false);
 
-// 판매자(사업주) & 소비자 지출종류
-// a:식자재 b:인건비 c:임대료 d:공과금 e:세금 f:대출상환금 g:투자금 h:소비자 의.식.주.기타생활비
-const CATEGORIES: SpendCategory[] = [
-  { id: "food-material", name: "식자재", icon: "🥬", examples: "식재료, 농수산물, 원재료" },
-  { id: "labor", name: "인건비", icon: "👷", examples: "급여, 아르바이트, 외주비" },
-  { id: "rent", name: "임대료", icon: "🏢", examples: "매장임대, 사무실, 창고" },
-  { id: "utility", name: "공과금", icon: "💡", examples: "전기, 수도, 가스, 통신" },
-  { id: "tax", name: "세금", icon: "🏛️", examples: "부가세, 소득세, 재산세" },
-  { id: "loan", name: "대출상환금", icon: "🏦", examples: "원금상환, 이자, 할부금" },
-  { id: "invest", name: "투자금", icon: "📈", examples: "사업투자, 설비, 시설투자" },
-  { id: "living", name: "의.식.주.생활비", icon: "🏠", examples: "식비, 의류, 주거, 기타생활" },
-];
+  // 상품 공유 링크로 들어왔으면 누구의 링크인지 이 기기에 7일 동안 적어 둔다 (로그인 전이어도 남는다)
+  useEffect(() => {
+    if (!sharedProduct || !sharedBy || !/^[A-Za-z0-9]{4,12}$/.test(sharedBy)) return;
+    try { localStorage.setItem(SHARE_KEY, JSON.stringify({ code: sharedBy.toUpperCase(), productId: sharedProduct, at: Date.now() })); } catch { /* 무시 */ }
+  }, [sharedProduct, sharedBy]);
 
-type ModalState = null | { category: SpendCategory };
-type ResultState = null | {
-  category: SpendCategory;
-  amount: number;
-  earned: number;
-  bonus: number;
-  memberCount: number;
-  perMemberAmount: number;
-  advertiserReward: number;
-  tierLevel: number;
-  tierLabel: string;
-  splitCount: number;
-  storeMode: StoreMode;
-  smallSpendPending: number;
-};
+  // 광고의 단계 기록 (누름 · 머묾 · 상품 자세히 · 사기). 기록이 빠져도 화면은 그대로 둔다.
+  const track = useCallback((adId: string, kind: "click" | "dwell" | "detail" | "cart", productId = "") => {
+    if (user) market(user, "adEvent", { id: adId, kind, productId }).catch(() => {});
+  }, [user]);
 
-export default function StoresPage() {
-  const { user, loading } = useAuth();
-  const router = useRouter();
-  const [modal, setModal] = useState<ModalState>(null);
-  const [result, setResult] = useState<ResultState>(null);
-  const [processing, setProcessing] = useState(false);
-  const [amount, setAmount] = useState("");
-  const [memo, setMemo] = useState("");
-  const [submitError, setSubmitError] = useState<string | null>(null);
+  // 광고가 보인 채로 10초 머물면 「머묾」 1회
+  useEffect(() => {
+    if (!ads.length) return;
+    const t = setTimeout(() => ads.forEach((a) => track(a.id, "dwell")), 10_000);
+    return () => clearTimeout(t);
+  }, [ads, track]);
+
+  // 공유 링크로 들어왔으면 그 상품의 종목을 열고 자세히를 펼친다 (한 번만)
+  useEffect(() => {
+    if (jumped.current || !sharedProduct || !products) return;
+    const p = products.find((x) => x.id === sharedProduct);
+    if (!p) return;
+    jumped.current = true;
+    setCat(p.categoryId);
+    setOpenId(p.id);
+  }, [products, sharedProduct]);
+
+  // 진행 중인 계약 업체 광고를 보여 주고, 보였다는 것을 한 번씩 적는다 (한 회원 하루 한 번만 세어진다)
+  useEffect(() => {
+    if (!user) return;
+    let off = false;
+    market<PublicAd[]>(user, "listAds")
+      .then((list) => {
+        if (off) return;
+        setAds(list);
+        list.forEach((a) => { market(user, "adView", { id: a.id }).catch(() => {}); });
+      })
+      .catch(() => {});
+    return () => { off = true; };
+  }, [user]);
+
+  const loadProducts = useCallback(async () => {
+    if (!user) return;
+    try {
+      setProducts(await market<ProductView[]>(user, "listProducts"));
+    } catch (err) {
+      setProducts([]);
+      setMsg({ tone: "error", text: marketErrorMessage(err) });
+    }
+  }, [user]);
 
   useEffect(() => {
-    if (!loading && !user) router.push("/");
-  }, [user, loading, router]);
+    loadProducts();
+  }, [loadProducts]);
 
-  const handleRegister = async (category: SpendCategory, spendAmount: number) => {
-    if (!user || processing) return;
-    setProcessing(true);
-    setSubmitError(null);
+  if (!user || !me) return <PageShell title="쇼핑">{error ? <Notice tone="error">{error}</Notice> : <Loading />}</PageShell>;
 
-    let r: SpendOutcome;
-    try {
-      r = await registerSpend(user, {
-        categoryId: category.id,
-        categoryName: category.name,
-        amount: spendAmount,
-        memo,
-        fallbackMemo: category.examples,
-      });
-    } catch (err) {
-      setProcessing(false);
-      setSubmitError(err instanceof SpendError ? err.message : "처리 중 오류가 발생했습니다.");
-      return;
-    }
-    const { earned, bonus, memberCount, perMemberAmount, advertiserReward, tierLevel, tierLabel, splitCount } = r;
+  const current = me.categories.find((c) => c.id === cat)!;
+  const usable = current.remaining === null ? me.balance : Math.min(current.remaining, me.balance);
+  const list = (products || []).filter((p) => p.categoryId === cat);
 
-    setModal(null);
-    setResult({
-      category,
-      amount: spendAmount,
-      earned,
-      bonus,
-      memberCount,
-      perMemberAmount,
-      advertiserReward,
-      tierLevel,
-      tierLabel,
-      splitCount,
-      storeMode: r.storeMode,
-      smallSpendPending: r.smallSpendPending,
-    });
-    setProcessing(false);
-    setAmount("");
-    setMemo("");
+  const shareLink = (p: ProductView) => `${window.location.origin}${window.location.pathname}?c=${p.categoryId}&p=${p.id}&s=${me.partnerCode}`;
 
-    playSignalSound();
-    if (r.storeMode === "stored") return; // 저장모드: 적립 안내 음성 없음
-    setTimeout(() => {
-      speakAccumulation(category.name, spendAmount, earned);
-    }, 600);
+  // 공유 링크로 들어왔으면 그 링크의 상품과 같은 업체의 상품은 모두 링크를 만든 회원의 것으로 센다
+  const sharerFor = (p: ProductView): string | undefined => {
+    const sh = savedShare();
+    const from = sh ? (products || []).find((x) => x.id === sh.productId) : undefined;
+    return sh && from && from.supplierUid === p.supplierUid ? sh.code : undefined;
   };
 
-  if (loading || !user) {
-    return <div className="flex min-h-screen items-center justify-center text-[#6B7394]">로딩 중...</div>;
-  }
+  const cartLines = Object.entries(cart)
+    .map(([id, n]) => ({ p: (products || []).find((x) => x.id === id), n }))
+    .filter((l): l is { p: ProductView; n: number } => !!l.p && l.n > 0);
+  const cartTotal = cartLines.reduce((a, l) => a + l.p.price * l.n, 0);
+
+  const addToCart = (p: ProductView, n: number) => {
+    const next = Math.min(p.stock, (cart[p.id] || 0) + n);
+    saveCart({ ...cart, [p.id]: next });
+    setMsg({ tone: "ok", text: `${p.name} ${n}개를 장바구니에 담았습니다. 장바구니에 ${next}개.` });
+    const ad = ads.find((a) => a.supplierUid === p.supplierUid);
+    if (ad) track(ad.id, "cart", p.id);
+  };
+
+  // 장바구니 주문: 상품마다 차례로 주문한다. 안 된 상품은 까닭과 함께 장바구니에 남긴다.
+  const orderCart = async () => {
+    if (busy) return;
+    setBusy(true);
+    setMsg(null);
+    const left: Record<string, number> = {};
+    const fails: string[] = [];
+    let done = 0;
+    let spent = 0;
+    for (const l of cartLines) {
+      try {
+        const r = await market<{ total: number }>(user, "buy", { productId: l.p.id, qty: l.n, sharer: sharerFor(l.p) });
+        done += 1;
+        spent += r.total;
+      } catch (err) {
+        left[l.p.id] = l.n;
+        fails.push(`${l.p.name}: ${marketErrorMessage(err)}`);
+      }
+    }
+    saveCart(left);
+    setMsg(fails.length
+      ? { tone: "error", text: `${done}가지를 ${won(spent)}에 주문했고, ${fails.length}가지는 주문하지 못해 장바구니에 남겼습니다. ${fails.join(" / ")}` }
+      : { tone: "ok", text: `장바구니의 ${done}가지를 ${won(spent)}에 주문했습니다.` });
+    await Promise.all([reload(), loadProducts()]);
+    setBusy(false);
+  };
+
+  const buy = async (p: ProductView) => {
+    if (busy) return;
+    setBusy(true);
+    setMsg(null);
+    try {
+      const r = await market<{ total: number; newBalance: number }>(user, "buy", { productId: p.id, qty: qty[p.id] || 1, sharer: sharerFor(p) });
+      setMsg({ tone: "ok", text: `${p.name} ${qty[p.id] || 1}개를 ${won(r.total)}에 주문했습니다. 남은 잔액 ${won(r.newBalance)}.` });
+      setConfirmId(null);
+      setQty((q) => ({ ...q, [p.id]: 1 }));
+      await Promise.all([reload(), loadProducts()]);
+    } catch (err) {
+      setMsg({ tone: "error", text: marketErrorMessage(err) });
+    } finally {
+      setBusy(false);
+    }
+  };
 
   return (
-    <div className="min-h-screen pb-20">
-      {/* 헤더 */}
-      <div className="dark-header border-b border-[#E8EAF0] bg-white/95 px-5 py-4 pl-16 pr-16 lg:px-6">
-        <h1 className="text-lg font-bold">지출데이터 등록</h1>
-        <p className="text-xs dark-text-muted text-[#6B7394]">신용카드 결제 → 지출데이터 단말기 증명 → 120% 재충전</p>
-      </div>
-
-      {/* 안내 배너 */}
-      <div className="mx-5 mt-4 rounded-2xl border border-cyan-500/20 p-4"
-        style={{ background: "linear-gradient(135deg, rgba(6, 182, 212, 0.08), rgba(168, 85, 247, 0.08))" }}>
-        <div className="flex items-center gap-2 text-sm font-bold text-[#3B4CCA]">
-          <span>💡</span> 이용 방법
-        </div>
-        <div className="mt-2 space-y-1 text-xs text-[#6B7394] leading-relaxed">
-          <p>1. 어디서든 <strong className="text-[#1A1F36]">신용카드로 결제</strong>합니다</p>
-          <p>2. <strong className="text-[#1A1F36]">지출데이터 단말기</strong>가 영수증을 증명합니다</p>
-          <p>3. 본인 충전데이터에서 지출금액이 차감됩니다</p>
-          <p>4. <strong className="text-[#3B4CCA]">AI코드</strong>(비선형공식)로 <strong className="text-[#3B4CCA]">120% 증액</strong> → <strong className="text-[#10B981]">다랜드 내 계좌에 재충전</strong> (은행 직행 X)</p>
-          <p>5. 지출비의 <strong className="text-orange-400">5%가 가입시킨 광고주</strong>에게 적립</p>
-          <p>6. 적립 포인트를 <strong className="text-[#1A1F36]">내 은행계좌로 출금</strong> 가능 (1P = 1원)</p>
-          <p>7. 다른 멤버십 회원들에게도 분배 → 모두 120% 적립</p>
-        </div>
-      </div>
-
-      {/* 카테고리 선택 */}
-      <div className="px-5 pt-4">
-        <div className="text-xs font-bold uppercase tracking-wider text-[#3B4CCA] mb-3">판매자(사업주) & 소비자 지출종류</div>
-      </div>
-      <div className="grid grid-cols-3 gap-2 px-5">
-        {CATEGORIES.map((cat) => (
-          <button
-            key={cat.id}
-            onClick={() => { setModal({ category: cat }); setAmount(""); setMemo(""); }}
-            className="dark-card flex flex-col items-center gap-2 rounded-2xl border border-[#E8EAF0] bg-white p-4 text-center transition-all hover:border-[#3B4CCA]/30 hover:-translate-y-1 active:scale-95"
-          >
-            <span className="text-3xl">{cat.icon}</span>
-            <div className="text-sm font-bold">{cat.name}</div>
-            <div className="text-[10px] text-[#6B7394]">{cat.examples}</div>
-          </button>
-        ))}
-      </div>
-
-      {/* 지출 등록 모달 */}
-      {modal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 px-6 backdrop-blur-sm">
-          <div className="dark-modal-bg w-full max-w-sm rounded-2xl border border-purple-900/40 bg-gradient-to-b from-[#3B4CCA] to-[#2D3A8C] p-6">
-            <div className="text-center">
-              <div className="text-5xl">{modal.category.icon}</div>
-              <h2 className="mt-2 text-xl font-bold">{modal.category.name} 지출 등록</h2>
-              <p className="text-xs text-[#6B7394] mt-1">신용카드 결제 영수증 기준</p>
-            </div>
-
-            <div className="mt-5 space-y-3">
-              {/* 금액 입력 — 콤마 자동 표시 (의뢰자 요청) */}
-              <div>
-                <label className="text-xs text-[#6B7394] mb-1 block">결제 금액 (원)</label>
-                <input
-                  type="text"
-                  inputMode="numeric"
-                  placeholder="결제 금액 입력"
-                  value={amount ? parseInt(amount).toLocaleString() : ""}
-                  onChange={(e) => {
-                    const digits = e.target.value.replace(/[^0-9]/g, "");
-                    setAmount(digits);
-                  }}
-                  className="dark-input w-full rounded-xl border border-[#E8EAF0] bg-white px-4 py-3 text-lg font-bold text-center placeholder-zinc-600 outline-none focus:border-[#3B4CCA]/50"
-                />
-              </div>
-
-              {/* 메모 입력 */}
-              <div>
-                <label className="text-xs text-[#6B7394] mb-1 block">메모 (선택)</label>
-                <input
-                  type="text"
-                  placeholder={modal.category.examples}
-                  value={memo}
-                  onChange={(e) => setMemo(e.target.value)}
-                  className="dark-input w-full rounded-xl border border-[#E8EAF0] bg-white px-4 py-2.5 text-sm placeholder-zinc-600 outline-none focus:border-[#3B4CCA]/50"
-                />
-              </div>
-
-              {/* 미리보기 */}
-              {amount && parseInt(amount) > 0 && (
-                <div className="rounded-xl bg-[#3B4CCA]/8 border border-purple-500/20 p-3 text-center">
-                  <div className="text-xs text-[#6B7394]">비선형공식 적용 시</div>
-                  <div className="text-2xl font-black text-[#10B981] mt-1">
-                    +{Math.round(parseInt(amount) * 1.2).toLocaleString()}원
+    <PageShell title="쇼핑" sub={`잔액 ${won(me.balance)} · 계약 업체의 상품과 서비스`}>
+      {ads.length > 0 && (
+        <Card>
+          <SectionTitle>계약 업체 광고 {ads.length}건</SectionTitle>
+          <ul className="space-y-2 text-sm">
+            {ads.map((a) => (
+              <li key={a.id} className="rounded-xl border p-3" style={{ borderColor: "var(--card-border)" }}>
+                <b>{a.title}</b> <span style={{ color: "var(--text-muted)" }}>· {a.supplierName}</span>
+                {a.signupOn && a.signupAmount > 0 && (
+                  <div>
+                    새로 가입하는 분이 광고 코드 <b>{a.code}</b>를 넣으면 {won(a.signupAmount)}를 받습니다.{" "}
+                    {a.activated ? "바로 쓸 수 있습니다." : "이 광고가 노출 · 판매 목표를 채우거나, 계약에 따라 광고 기간이 끝난 뒤부터 쓸 수 있습니다."}
                   </div>
-                  <div className="text-xs text-[#3B4CCA] mt-1">120% 증액 적립</div>
+                )}
+                {a.buyOn && a.buyPercent > 0 && <div>이 업체 상품의 「공유 링크」를 보내고, 받은 분이 그 링크로 들어와 사면 구매 금액의 {a.buyPercent}%를 받습니다.</div>}
+                <button type="button" className={`${btnLine} mt-2`} style={{ borderColor: "var(--input-border)" }}
+                  onClick={() => {
+                    track(a.id, "click");
+                    const first = (products || []).find((p) => p.supplierUid === a.supplierUid);
+                    if (first) { setCat(first.categoryId); setConfirmId(null); document.getElementById("shop-list")?.scrollIntoView({ behavior: "smooth" }); }
+                  }}>
+                  이 업체 상품 보기
+                </button>
+              </li>
+            ))}
+          </ul>
+          <Help className="mt-2">포인트는 업체가 건 광고비 한도 안에서만 나갑니다. 광고비가 다 쓰이면 끝납니다.</Help>
+        </Card>
+      )}
+      {msg && <Notice tone={msg.tone}>{msg.text}</Notice>}
+
+      {cartLines.length > 0 && (
+        <Card>
+          <SectionTitle>장바구니 {cartLines.length}가지</SectionTitle>
+          <ul className="space-y-2 text-sm">
+            {cartLines.map((l) => (
+              <li key={l.p.id} className="flex items-center justify-between gap-2">
+                <span className="min-w-0"><b>{l.p.name}</b> × {l.n}<span style={{ color: "var(--text-muted)" }}> · {won(l.p.price * l.n)}</span></span>
+                <button type="button" className="min-h-11 shrink-0 px-2 text-sm font-bold underline" disabled={busy} onClick={() => { const c = { ...cart }; delete c[l.p.id]; saveCart(c); }}>빼기</button>
+              </li>
+            ))}
+          </ul>
+          <div className="mt-2 flex items-baseline justify-between border-t pt-2 text-sm" style={{ borderColor: "var(--card-border)" }}>
+            <b>합계</b><b className="text-lg">{won(cartTotal)}</b>
+          </div>
+          {cartTotal > me.balance && <Help className="mt-1">잔액이 {won(cartTotal - me.balance)} 모자랍니다. 상품을 빼거나 포인트를 채워 주세요.</Help>}
+          {cartAsk ? (
+            <div className="mt-3 flex gap-2">
+              <button type="button" onClick={orderCart} disabled={busy} className={`${btnPrimary} flex-1`}>{busy ? "주문 중…" : `${won(cartTotal)} 결제`}</button>
+              <button type="button" onClick={() => setCartAsk(false)} disabled={busy} className={btnLine} style={{ borderColor: "var(--input-border)" }}>취소</button>
+            </div>
+          ) : (
+            <button type="button" onClick={() => setCartAsk(true)} disabled={busy || cartTotal > me.balance} className={`${btnPrimary} mt-3 w-full`}>장바구니 주문하기</button>
+          )}
+          <Help className="mt-1">상품마다 차례로 주문합니다. 종목 한도나 재고 때문에 안 된 상품은 까닭과 함께 장바구니에 남습니다.</Help>
+        </Card>
+      )}
+
+      {/* 종목 고르기 */}
+      <div className="mb-4 grid grid-cols-2 gap-2 sm:grid-cols-3">
+        {me.categories.map((c) => {
+          const on = c.id === cat;
+          return (
+            <button
+              key={c.id}
+              type="button"
+              onClick={() => { setCat(c.id); setConfirmId(null); }}
+              aria-pressed={on}
+              className={`min-h-14 rounded-xl border px-2 py-2 text-left text-sm font-bold leading-5 active:scale-95 ${on ? "border-[#3B4CCA] bg-[#3B4CCA] text-white" : ""}`}
+              style={on ? undefined : { background: "var(--card-bg)", borderColor: "var(--card-border)" }}
+            >
+              {c.icon} {c.name}
+            </button>
+          );
+        })}
+      </div>
+
+      <Card>
+        <div className="text-sm font-bold">{current.icon} {current.name}에서 지금 쓸 수 있는 금액</div>
+        <div className="mt-1 text-2xl font-black text-[#3B4CCA]">{won(usable)}</div>
+        <Help className="mt-1">
+          {current.cap === null
+            ? "초기 가입자는 종목 한도 없이 잔액만큼 쓸 수 있습니다."
+            : `이 종목 한도 ${won(current.cap)} 중 ${won(current.spent)}를 썼습니다. (${me.levelName} · ${me.capLabel})`}
+        </Help>
+        {me.balance === 0 && <Link href="/deposit" className={`${btnPrimary} mt-3`}>120 장보기 시작하러 가기</Link>}
+      </Card>
+
+      {products === null ? (
+        <Loading />
+      ) : list.length === 0 ? (
+        <Card><Help>이 종목에는 아직 올라온 상품이 없습니다.</Help></Card>
+      ) : (
+        <div id="shop-list" className="grid gap-3 sm:grid-cols-2">
+          {list.map((p) => {
+            const ad = ads.find((a) => a.supplierUid === p.supplierUid);
+            const open = openId === p.id;
+            const link = shareLink(p);
+            const n = qty[p.id] || 1;
+            const total = p.price * n;
+            const soldOut = p.stock < 1;
+            const blocked = total > usable;
+            return (
+              <div key={p.id} className="rounded-2xl border p-4" style={{ background: "var(--card-bg)", borderColor: "var(--card-border)" }}>
+                <div className="text-base font-bold leading-6">{p.name}</div>
+                <Help>{p.supplierName}{ad ? " · 광고 중" : ""}</Help>
+                <button type="button" aria-expanded={open} className="min-h-11 text-sm font-bold underline"
+                  onClick={() => { setOpenId(open ? null : p.id); if (!open && ad) track(ad.id, "detail", p.id); }}>
+                  {open ? "자세히 닫기" : "자세히 · 공유 링크"}
+                </button>
+                {open && (
+                  <div className="rounded-xl p-3 text-sm" style={{ background: "var(--input-bg)" }}>
+                    <div>{p.desc || "설명이 아직 없습니다."}</div>
+                    <label className="mt-2 block text-xs font-bold" htmlFor={`share-${p.id}`} style={{ color: "var(--text-muted)" }}>이 상품의 내 공유 링크</label>
+                    <input id={`share-${p.id}`} readOnly value={link} onFocus={(e) => e.currentTarget.select()} className="mt-1 w-full rounded-lg border px-2 py-2 text-xs" style={{ borderColor: "var(--input-border)", background: "var(--card-bg)" }} />
+                    <button type="button" className={`${btnLine} mt-2 w-full`} style={{ borderColor: "var(--input-border)" }}
+                      onClick={() => { navigator.clipboard?.writeText(link).then(() => setCopied(p.id), () => setCopied(null)); }}>
+                      {copied === p.id ? "복사했습니다" : "공유 링크 복사"}
+                    </button>
+                    <Help className="mt-1">
+                      {ad && ad.buyOn && ad.buyPercent > 0
+                        ? `받은 분이 이 링크로 들어와 7일 안에 이 업체의 상품을 사면 구매 금액의 ${ad.buyPercent}%를 광고 포인트로 받습니다 (광고비 한도 안에서, 제공이 끝난 뒤).`
+                        : "지금 이 업체가 건 광고가 없어 공유해도 포인트는 생기지 않습니다."}
+                    </Help>
+                  </div>
+                )}
+                <div className="mt-2 flex items-end justify-between">
+                  <div className="text-xl font-black">{won(p.price)}</div>
+                  <div className="text-xs font-bold" style={{ color: soldOut ? "var(--danger)" : "var(--text-muted)" }}>
+                    {soldOut ? "재고 없음" : `재고 ${p.stock.toLocaleString()}개`}
+                  </div>
                 </div>
-              )}
 
-              {submitError && (
-                <p className="text-center text-xs text-[#EF4444]">{submitError}</p>
-              )}
-
-              {/* 등록 버튼 */}
-              <button
-                onClick={() => {
-                  const a = parseInt(amount);
-                  if (a > 0) handleRegister(modal.category, a);
-                }}
-                disabled={processing || !amount || parseInt(amount) <= 0}
-                className="w-full rounded-xl bg-[#FFB800] py-3 text-sm font-bold text-[#1A1F36] disabled:opacity-50"
-              >
-                {processing ? "지출데이터 단말기 증명 중..." : "지출데이터 등록"}
-              </button>
-            </div>
-
-            <button
-              onClick={() => { setModal(null); setAmount(""); setMemo(""); }}
-              className="mt-4 w-full text-center text-sm text-[#6B7394] hover:text-[#6B7394]"
-            >
-              취소
-            </button>
-          </div>
+                {!soldOut && (
+                  <div className="mt-3 flex items-center gap-2">
+                    <div className="inline-flex items-center overflow-hidden rounded-xl border" style={{ borderColor: "var(--input-border)" }}>
+                      <button type="button" aria-label="수량 줄이기" disabled={n <= 1} onClick={() => setQty((q) => ({ ...q, [p.id]: n - 1 }))} className="min-h-11 w-11 text-lg font-bold disabled:opacity-40">−</button>
+                      <span className="w-10 text-center text-sm font-bold" aria-live="polite">{n}</span>
+                      <button type="button" aria-label="수량 늘리기" disabled={n >= p.stock} onClick={() => setQty((q) => ({ ...q, [p.id]: n + 1 }))} className="min-h-11 w-11 text-lg font-bold disabled:opacity-40">+</button>
+                    </div>
+                    {confirmId === p.id ? (
+                      <div className="flex flex-1 gap-2">
+                        <button type="button" onClick={() => buy(p)} disabled={busy} className={`${btnPrimary} flex-1`}>{busy ? "주문 중…" : `${won(total)} 결제`}</button>
+                        <button type="button" onClick={() => setConfirmId(null)} disabled={busy} className={btnLine} style={{ borderColor: "var(--input-border)" }}>취소</button>
+                      </div>
+                    ) : (
+                      <button type="button" onClick={() => setConfirmId(p.id)} disabled={blocked} className={`${btnPrimary} flex-1`}>{won(total)} 사기</button>
+                    )}
+                  </div>
+                )}
+                {!soldOut && (
+                  <button type="button" onClick={() => addToCart(p, n)} disabled={busy || (cart[p.id] || 0) >= p.stock} className={`${btnLine} mt-2 w-full`} style={{ borderColor: "var(--input-border)" }}>
+                    장바구니에 담기{cart[p.id] ? ` (담긴 것 ${cart[p.id]}개)` : ""}
+                  </button>
+                )}
+                {!soldOut && blocked && (
+                  <Help className="mt-2">
+                    {total > me.balance ? `잔액이 ${won(total - me.balance)} 모자랍니다.` : `이 종목 한도를 ${won(total - usable)} 넘습니다.`}
+                  </Help>
+                )}
+              </div>
+            );
+          })}
         </div>
       )}
+    </PageShell>
+  );
+}
 
-      {/* 저장모드 결과 — 1,000원 미만은 모아 두었다가 1,000원이 되면 적립 (약관 제14조②) */}
-      {result && result.storeMode === "stored" && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-white/95 px-6 backdrop-blur-sm">
-          <div className="w-full max-w-sm text-center">
-            <div className="text-4xl">🪙</div>
-            <div className="mt-2 text-lg font-bold text-[#1A1F36]">
-              {result.category.icon} {result.category.name} -{result.amount.toLocaleString()}원
-            </div>
-            <div className="mt-4 text-2xl font-black text-[#3B4CCA]">모아 두는 중 {result.smallSpendPending.toLocaleString()}원</div>
-            <p className="mt-2 text-sm text-[#6B7394]">
-              {STORE_MODE_THRESHOLD.toLocaleString()}원 미만 지출은 모아 두었다가 {STORE_MODE_THRESHOLD.toLocaleString()}원이 되면 한 번에 적립됩니다.
-            </p>
-            <button
-              onClick={() => setResult(null)}
-              className="mt-6 rounded-full border border-[#3B4CCA]/30 bg-[#3B4CCA]/8 px-8 py-2.5 text-sm font-bold text-[#3B4CCA] hover:bg-[#3B4CCA]/12"
-            >
-              확인
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* 적립 결과 */}
-      {result && result.storeMode !== "stored" && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-white/95 px-6 backdrop-blur-sm">
-          <div className="w-full max-w-sm text-center">
-            <div className="text-4xl">✅</div>
-            <div className="mt-2 text-sm text-[#6B7394]">지출데이터 증명 → 다랜드 내 계좌에 재충전 완료 (총량 유지)</div>
-
-            <div className="mt-2 text-lg font-bold text-[#EF4444]">
-              {result.category.icon} {result.category.name} -{result.amount.toLocaleString()}원
-            </div>
-
-            <div className="my-4 text-xs text-[#3B4CCA]">── AI코드 · 비선형공식 실행 ──</div>
-
-            <div className="bg-gradient-to-r from-emerald-500 to-cyan-500 bg-clip-text text-5xl font-black text-transparent break-keep">
-              +{result.earned.toLocaleString()}P
-            </div>
-
-            <div className="mt-2 inline-block rounded-full bg-gradient-to-r from-rose-500 to-orange-400 px-5 py-1.5 text-sm font-bold text-white">
-              120% 증액 적립!
-            </div>
-
-            <div className="mt-3 text-xs text-[#6B7394]">
-              원금 {(result.earned - result.bonus).toLocaleString()}P + 보너스 {result.bonus.toLocaleString()}P
-            </div>
-            {result.storeMode === "released" && (
-              <div className="mt-1 text-xs font-bold text-[#3B4CCA]">모아 둔 소액 지출까지 함께 적립되었습니다</div>
-            )}
-
-            {/* 단계 · 빈로그 · 분할 정보 (의뢰자 새 공식) */}
-            <div className="mt-2 flex flex-wrap items-center justify-center gap-1.5 text-[11px]">
-              <span className="rounded-full border border-[#3B4CCA]/25 bg-[#3B4CCA]/8 px-2.5 py-0.5 font-bold text-[#3B4CCA]">
-                {result.tierLevel}단계 ({result.tierLabel})
-              </span>
-              <span className="rounded-full border border-cyan-500/25 bg-cyan-500/8 px-2.5 py-0.5 font-bold text-cyan-600">
-                빈로그(d1) 기록
-              </span>
-              {result.splitCount > 1 && (
-                <span className="rounded-full border border-amber-500/30 bg-amber-500/8 px-2.5 py-0.5 font-bold text-amber-600">
-                  {result.splitCount}회 분할
-                </span>
-              )}
-            </div>
-
-            {/* 다랜드 계좌 안내 */}
-            <div className="mt-4 rounded-xl border border-[#3B4CCA]/20 bg-[#3B4CCA]/5 p-3 text-xs text-[#6B7394]">
-              <div className="text-[#3B4CCA] font-bold mb-1">🏦 다랜드 내 계좌에 적립됨</div>
-              <p>적립된 포인트는 등록된 <span className="text-[#1A1F36] font-bold">내 은행계좌로 출금</span>할 수 있습니다.</p>
-              <p>1P = 1원 (출금 수수료 무료)</p>
-            </div>
-
-            {/* 광고주 적립 안내 */}
-            <div className="mt-2 rounded-xl border border-orange-500/20 bg-orange-500/5 p-3 text-xs text-[#6B7394]">
-              <div className="text-orange-500 font-bold mb-1">📢 광고주 적립 (5%)</div>
-              <p>이 지출의 5% = <span className="text-orange-500 font-bold">{result.advertiserReward.toLocaleString()}P</span>가 가입시킨 광고주에게 적립됩니다.</p>
-              <p>광고주가 회원을 많이 가입시킬수록 더 많은 금액이 지속 적립!</p>
-            </div>
-
-            {/* 멤버십 분배 안내 — 의뢰자 수정: "10명에게 분배" X → "멤버십 회원에게 120% 적립" O */}
-            <div className="mt-2 rounded-xl border border-purple-500/20 bg-purple-500/5 p-3 text-xs text-[#6B7394]">
-              <div className="text-[#3B4CCA] font-bold mb-1">🔄 멤버십 회원 적립</div>
-              <p>이 지출금액이 <span className="text-[#3B4CCA] font-bold">멤버십 회원에게 120% 적립</span>됩니다.</p>
-              <p className="mt-1 text-[10px]">※ 시계열에 따라 분배 회원이 1인 ~ 10인 이상이 될 수 있습니다.</p>
-            </div>
-
-            {/* 음성 알림 표시 */}
-            <div className="mt-3 rounded-xl border border-[#10B981]/20 bg-emerald-500/5 p-2 text-[10px] text-[#6B7394]">
-              🔊 신호음과 함께 &quot;{result.category.name} {result.amount.toLocaleString()}원에 120% 적립되었습니다&quot; 음성 안내
-            </div>
-
-            <button
-              onClick={() => setResult(null)}
-              className="mt-4 rounded-full border border-[#3B4CCA]/30 bg-[#3B4CCA]/8 px-8 py-2.5 text-sm font-bold text-[#3B4CCA] hover:bg-[#3B4CCA]/12"
-            >
-              확인
-            </button>
-          </div>
-        </div>
-      )}
-
-      <Navbar />
-    </div>
+export default function ShopPage() {
+  return (
+    <Suspense fallback={<PageShell title="쇼핑"><Loading /></PageShell>}>
+      <ShopInner />
+    </Suspense>
   );
 }

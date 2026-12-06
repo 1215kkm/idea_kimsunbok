@@ -7,7 +7,9 @@ import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { doc, getDoc } from "firebase/firestore";
 import { useAuth } from "@/contexts/AuthContext";
 import { db, isConfigured } from "@/lib/firebase";
-import { ADMIN_MODE, getDashboard } from "@/lib/admin-data";
+import { ADMIN_MODE } from "@/lib/admin-data";
+import { market } from "@/lib/market-client";
+import type { AdminHome } from "@/lib/market-core";
 import AdminIcon, { type AdminIconName } from "@/components/admin/AdminIcon";
 import { ToastProvider } from "@/components/admin/Toast";
 import { AdminContext, type AdminBadges } from "@/components/admin/AdminContext";
@@ -24,14 +26,16 @@ interface MenuItem {
   badge?: keyof AdminBadges;
 }
 
+// 돈이 흐르는 순서: 들어온 돈(결제) → 나갈 돈(지급) → 나간 돈(장부) → 소개 → 검산 → 회원 → 운영
 const MENU: MenuItem[] = [
   { href: "/admin", label: "대시보드", icon: "dashboard" },
-  { href: "/admin/members", label: "회원", icon: "users" },
-  { href: "/admin/deposits", label: "입금", icon: "deposit" },
-  { href: "/admin/spend", label: "지출", icon: "receipt" },
-  { href: "/admin/withdrawals", label: "출금", icon: "withdraw", badge: "pendingWithdrawals" },
-  { href: "/admin/reward", label: "리워드광고", icon: "megaphone", badge: "pendingCampaigns" },
+  { href: "/admin/deposits", label: "결제", icon: "deposit", badge: "pendingCampaigns" },
+  { href: "/admin/withdrawals", label: "지급", icon: "withdraw", badge: "pendingWithdrawals" },
+  { href: "/admin/spend", label: "장부", icon: "receipt" },
+  { href: "/admin/reward", label: "소개 감사 포인트", icon: "megaphone" },
   { href: "/admin/ledger", label: "총량 검산", icon: "scale" },
+  { href: "/admin/members", label: "회원", icon: "users" },
+  { href: "/admin/model", label: "모델 운영", icon: "scale" },
   { href: "/admin/notices", label: "공지", icon: "notice" },
   { href: "/admin/settings", label: "설정", icon: "settings" },
 ];
@@ -78,12 +82,16 @@ export default function AdminLayout({ children }: { children: ReactNode }) {
     };
   }, [user, loading, router]);
 
+  // 메뉴 옆 숫자는 지금 규칙의 자료에서 센다: 지급 = 보낼 신청, 결제 = 입금 확인 대기 + 답하지 않은 결제 문의 (pendingCampaigns 칸을 빌려 씀)
   const refreshBadges = useCallback(() => {
-    if (check !== "ok") return;
-    getDashboard()
-      .then((d) => setBadges({ pendingCampaigns: d.pendingCampaigns, pendingWithdrawals: d.pendingWithdrawals }))
+    if (check !== "ok" || !user) return;
+    market<AdminHome>(user, "adminHome")
+      .then((h) => setBadges({
+        pendingCampaigns: h.payRequests.length + h.inquiries.filter((q) => q.status === "open").length,
+        pendingWithdrawals: h.refunds.filter((r) => r.status === "requested").length,
+      }))
       .catch((err) => console.error("[admin] badge refresh failed", err));
-  }, [check]);
+  }, [check, user]);
 
   useEffect(() => {
     refreshBadges();
@@ -191,7 +199,7 @@ export default function AdminLayout({ children }: { children: ReactNode }) {
               <div className="ad-callout info" style={{ marginTop: 0, marginBottom: "var(--ad-sp-lg)" }}>
                 <AdminIcon name="alert" />
                 <div>
-                  <b>데모 모드</b> — Firebase 미연결. 이 브라우저의 localStorage 데이터(시드 캠페인 2건 · 데모 광고주 지출 2건)만 보입니다. 승인·거절·종료는 로컬에서만 반영됩니다.
+                  <b>데모 모드</b> — 이 브라우저에만 저장되는 시험 자료입니다. 실제 결제와 송금은 일어나지 않습니다.
                 </div>
               </div>
             )}
